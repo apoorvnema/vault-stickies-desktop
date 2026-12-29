@@ -42,8 +42,15 @@ impl Device {
 
     fn write(&self, name: &str, text: &str) {
         let p = self.dir.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, text).unwrap();
         fs::File::options().write(true).open(&p).unwrap().set_modified(tick()).unwrap();
+    }
+
+    fn rename(&self, from: &str, to: &str) {
+        let to = self.dir.join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(self.dir.join(from), to).unwrap();
     }
 
     fn read(&self, name: &str) -> Option<String> {
@@ -309,7 +316,8 @@ fn leaves_the_rest_of_the_vault_alone() {
 
     let rep = d.sync(&r);
     assert_eq!(rep.uploaded, vec!["N.md"]);
-    assert!(rep.downloaded.is_empty());
+    // Notes in subfolders of the notes folder belong to projects.
+    assert_eq!(rep.downloaded, vec!["Sub/Deep.md"]);
     let keys = r.keys();
     for k in ["Notes/Diary.md", "Sticky/.trash/Old.md", "Sticky/picture.png", "Sticky/Sub/Deep.md"] {
         assert!(keys.contains(&k.to_string()), "{k} untouched");
@@ -573,4 +581,156 @@ fn rclone_reads_and_notices_files_from_remotely_save() {
     first.write("Local.md", "mine");
     first.sync(&empty);
     assert_eq!(keys.decrypt_name(&empty.keys()[0]).unwrap().split('/').next(), Some("Sticky"));
+}
+
+// ---------------------------------------------------------------- folders
+
+/// Two devices that both have `notes`, for each kind of remote.
+fn pair(password: &str, notes: &[(&str, &str)]) -> (MemoryRemote, Device, Device) {
+    let r = MemoryRemote::new();
+    let (mut a, mut b) = (Device::new("Laptop", password), Device::new("Phone", password));
+    for (n, t) in notes {
+        a.write(n, t);
+    }
+    a.sync(&r);
+    b.sync(&r);
+    a.sync(&r);
+    (r, a, b)
+}
+
+fn settled(r: &MemoryRemote, a: &mut Device, b: &mut Device) {
+    a.sync(r);
+    b.sync(r);
+    a.sync(r);
+    for d in [a, b] {
+        assert!(!remote_changed(r, &d.cfg, &d.state).unwrap());
+        assert_eq!(d.sync(r), SyncReport::default());
+    }
+}
+
+#[test]
+fn notes_in_folders_sync_and_same_names_stay_apart() {
+    for pw in ["", "s3cret"] {
+        let (r, mut a, mut b) = pair(pw, &[("A/Todo.md", "a\n"), ("B/Todo.md", "b\n"), ("Todo.md", "top\n"), ("A/Journal/2026-12-29.md", "day\n")]);
+        assert_eq!(b.read("A/Todo.md").as_deref(), Some("a\n"));
+        assert_eq!(b.read("B/Todo.md").as_deref(), Some("b\n"));
+        assert_eq!(b.read("Todo.md").as_deref(), Some("top\n"));
+        assert_eq!(b.read("A/Journal/2026-12-29.md").as_deref(), Some("day\n"));
+
+        b.write("A/Todo.md", "a2\n");
+        b.delete("B/Todo.md");
+        b.sync(&r);
+        assert!(remote_changed(&r, &a.cfg, &a.state).unwrap());
+        a.sync(&r);
+        assert_eq!(a.read("A/Todo.md").as_deref(), Some("a2\n"));
+        assert_eq!(a.read("Todo.md").as_deref(), Some("top\n"));
+        // The trash keeps the folder, and the emptied folder goes.
+        assert_eq!(a.read(".trash/B/Todo.md").as_deref(), Some("b\n"));
+        assert!(!a.dir.join("B").exists());
+        settled(&r, &mut a, &mut b);
+    }
+}
+
+#[test]
+fn a_moved_note_moves_on_the_other_device_too() {
+    for pw in ["", "s3cret"] {
+        let (r, mut a, mut b) = pair(pw, &[("Plan.md", "one\ntwo\n"), ("Keep.md", "k\n")]);
+        a.rename("Plan.md", "Work/Plan.md");
+        a.sync(&r);
+        let rep = b.sync(&r);
+        assert_eq!(b.read("Work/Plan.md").as_deref(), Some("one\ntwo\n"));
+        assert_eq!(b.names(), vec!["Keep.md", "Work"]);
+        assert!(rep.trashed_local.is_empty() && b.trash().is_empty(), "a move is no deletion");
+        assert!(rep.changed_local());
+        settled(&r, &mut a, &mut b);
+    }
+}
+
+#[test]
+fn a_renamed_folder_takes_its_notes_along() {
+    let (r, mut a, mut b) =
+        pair("", &[("A/Journal/2026-12-28.md", "x\n"), ("A/Journal/2026-12-29.md", "y\n"), ("B/Journal/2026-12-29.md", "z\n"), ("A/N.md", "n\n")]);
+    a.rename("A", "C");
+    a.sync(&r);
+    b.sync(&r);
+    assert_eq!(b.read("C/Journal/2026-12-28.md").as_deref(), Some("x\n"));
+    assert_eq!(b.read("C/Journal/2026-12-29.md").as_deref(), Some("y\n"));
+    assert_eq!(b.read("B/Journal/2026-12-29.md").as_deref(), Some("z\n"));
+    assert_eq!(b.names(), vec!["B", "C"]);
+    assert!(b.trash().is_empty());
+    settled(&r, &mut a, &mut b);
+}
+
+#[test]
+fn an_edit_follows_a_note_moved_elsewhere() {
+    for pw in ["", "s3cret"] {
+        // Edited here, moved there.
+        let (r, mut a, mut b) = pair(pw, &[("Plan.md", "one\n")]);
+        a.rename("Plan.md", "Work/Plan.md");
+        a.sync(&r);
+        b.write("Plan.md", "one\nedited\n");
+        b.sync(&r);
+        settled(&r, &mut a, &mut b);
+        for d in [&a, &b] {
+            assert_eq!(d.names(), vec!["Work"]);
+            assert_eq!(d.read("Work/Plan.md").as_deref(), Some("one\nedited\n"));
+        }
+
+        // Moved here, edited there.
+        let (r, mut a, mut b) = pair(pw, &[("Plan.md", "one\n")]);
+        a.write("Plan.md", "one\nedited\n");
+        a.sync(&r);
+        b.rename("Plan.md", "Work/Plan.md");
+        b.sync(&r);
+        settled(&r, &mut a, &mut b);
+        for d in [&a, &b] {
+            assert_eq!(d.names(), vec!["Work"]);
+            assert_eq!(d.read("Work/Plan.md").as_deref(), Some("one\nedited\n"));
+        }
+    }
+}
+
+#[test]
+fn a_different_note_with_the_same_name_is_not_a_move() {
+    let (r, mut a, mut b) = pair("", &[("A/Todo.md", "old\n")]);
+    a.delete("A/Todo.md");
+    a.write("B/Todo.md", "unrelated\n");
+    a.sync(&r);
+    b.sync(&r);
+    assert_eq!(b.read("B/Todo.md").as_deref(), Some("unrelated\n"));
+    assert_eq!(b.read(".trash/A/Todo.md").as_deref(), Some("old\n"));
+    settled(&r, &mut a, &mut b);
+}
+
+#[test]
+fn a_vaults_own_root_syncs_its_top_level_only() {
+    let r = MemoryRemote::new();
+    r.put("Top.md", b"top", 1).unwrap();
+    r.put("Private/Diary.md", b"private", 1).unwrap();
+    let mut d = Device::new("Laptop", "");
+    d.cfg = SyncConfig::new("", "", "Laptop", "mem");
+    d.write("Mine/Local.md", "stays here\n");
+    d.write("N.md", "note\n");
+    let rep = d.sync(&r);
+    assert_eq!((rep.uploaded, rep.downloaded), (vec!["N.md".to_string()], vec!["Top.md".to_string()]));
+    assert!(!r.keys().iter().any(|k| k.contains("Local")));
+    assert!(!remote_changed(&r, &d.cfg, &d.state).unwrap());
+
+    // A phone whose folder turns into a vault's root keeps the computer's projects.
+    let (r, _a, mut b) = pair("", &[("P/N.md", "n\n"), ("T.md", "t\n")]);
+    fs::create_dir_all(b.dir.join(".obsidian")).unwrap();
+    assert_eq!(b.sync(&r), SyncReport::default());
+    assert!(r.keys().contains(&"Sticky/P/N.md".to_string()));
+    assert_eq!(b.read("P/N.md").as_deref(), Some("n\n"));
+}
+
+#[test]
+fn a_state_from_before_folders_adopts_them_without_copies() {
+    // Obsidian had synced the subfolder already; the app now sees it on both sides.
+    let (r, mut a, _b) = pair("", &[("N.md", "n\n")]);
+    a.write("Old/Deep.md", "deep\n");
+    r.put("Sticky/Old/Deep.md", b"deep\n", 1).unwrap();
+    let rep = a.sync(&r);
+    assert_eq!(rep, SyncReport::default());
+    assert!(!remote_changed(&r, &a.cfg, &a.state).unwrap());
 }

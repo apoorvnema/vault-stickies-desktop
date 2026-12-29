@@ -108,7 +108,7 @@ pub fn build_remote(s: &RemoteSettings) -> Result<(Box<dyn Remote>, String), Str
 pub fn test_connection(remote: &dyn Remote, cfg: &SyncConfig) -> Result<String, String> {
     let prefix = if cfg.folder.is_empty() { String::new() } else { format!("{}/", cfg.folder) };
     let count_notes = |keys: &mut dyn Iterator<Item = String>| {
-        keys.filter(|k| k.strip_prefix(&prefix).map(is_synced_name).unwrap_or(false)).count()
+        keys.filter(|k| k.strip_prefix(&prefix).map(|n| is_synced_name(n) && !(prefix.is_empty() && n.contains('/'))).unwrap_or(false)).count()
     };
     if cfg.password.is_empty() {
         let found = remote.list(&prefix).map_err(|e| e.to_string())?;
