@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <title>Sticky</title>
-  <script src="theme.js?v=20261229210000"></script>
-  <link rel="stylesheet" href="common.css?v=20261229210000" />
-  <link rel="stylesheet" href="images.css?v=20261229210000" />
-  <link rel="stylesheet" href="sticky.css?v=20261229210000" />
+  <script src="theme.js?v=20261229220000"></script>
+  <link rel="stylesheet" href="common.css?v=20261229220000" />
+  <link rel="stylesheet" href="images.css?v=20261229220000" />
+  <link rel="stylesheet" href="sticky.css?v=20261229220000" />
 </head>
 <body class="sticky" data-c="yellow">
   <div class="bar" id="bar">
@@ -23,9 +23,17 @@
     <button id="mRemind" class="mi"><span class="ic" data-i="bell"></span>Remind me of this note…</button>
     <button id="mList" class="mi"><span class="ic" data-i="list"></span>Notes list</button>
     <div id="mShare"></div>
-    <button id="mDel" class="mi"><span class="ic" data-i="trash"></span>Delete note</button>
+    <button id="mDel" class="mi"><span class="ic" data-i="trash"></span><span id="mDelTxt">Delete note</span></button>
   </div>
 
+  <!-- A journal's days -->
+  <div id="days" class="days" hidden>
+    <button id="dPrev" class="db" title="Previous day (Alt+Left)"></button>
+    <button id="dPick" class="dlabel" title="Choose a day" aria-haspopup="true"></button>
+    <button id="dNext" class="db" title="Next day (Alt+Right)"></button>
+    <button id="dToday" class="dtoday" title="Go to today">Today</button>
+  </div>
+  <div id="cal" class="cal" hidden></div>
   <div id="remind" class="menu" hidden></div>
   <div id="noteRem" class="noterem" hidden></div>
 
@@ -50,11 +58,11 @@
     <button id="srcBtn" title="Markdown source (Ctrl+M)"><span class="ic" data-i="code"></span></button>
   </div>
 
-  <script src="lists.js?v=20261229210000"></script>
-  <script src="common.js?v=20261229210000"></script>
-  <script src="images.js?v=20261229210000"></script>
-  <script src="remind.js?v=20261229210000"></script>
-  <script src="draw.js?v=20261229210000"></script>
-  <script src="sticky.js?v=20261229210000"></script>
+  <script src="lists.js?v=20261229220000"></script>
+  <script src="common.js?v=20261229220000"></script>
+  <script src="images.js?v=20261229220000"></script>
+  <script src="remind.js?v=20261229220000"></script>
+  <script src="draw.js?v=20261229220000"></script>
+  <script src="sticky.js?v=20261229220000"></script>
 </body>
 </html>

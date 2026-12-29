@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use vault_stickies_sync::remind::{change_item, format_time, items, parse_time, NaiveDateTime, KEY};
 
-use crate::{compose, fm_remove, fm_set, list_notes, parse, AppState, Note};
+use crate::{all_notes, compose, fm_remove, fm_set, parse, AppState, Note};
 
 pub const WINDOW: &str = "reminders";
 const WIDTH: f64 = 340.0;
@@ -106,7 +106,7 @@ pub fn start(app: &AppHandle) {
         .spawn(move || {
             let started = (Instant::now(), chrono::Utc::now().timestamp_millis());
             let st = app.state::<AppState>();
-            let mut all = collect(&list_notes(app.state()));
+            let mut all = collect(&all_notes(&st.folder(), &[]));
             loop {
                 let first_sync_done = started.0.elapsed() > FIRST_SYNC || !st.cloud_enabled() || {
                     let status = st.cloud.lock().unwrap().as_ref().map(|c| c.status()).unwrap_or_default();
@@ -137,7 +137,7 @@ pub fn start(app: &AppHandle) {
                     // Obsidian empties a file before it fills it again: let writes settle.
                     std::thread::sleep(Duration::from_millis(300));
                     st.reminders.inner.lock().unwrap().dirty = false;
-                    all = collect(&list_notes(app.state()));
+                    all = collect(&all_notes(&st.folder(), &[]));
                 }
             }
         })
@@ -279,9 +279,10 @@ fn set_note_reminder(fm: &mut Vec<String>, at: Option<NaiveDateTime>) {
 
 /// Sets or (without `at`) removes the reminder of a whole note.
 #[tauri::command(async)]
-pub fn set_reminder(app: AppHandle, st: tauri::State<AppState>, id: String, at: Option<String>) -> Result<(), String> {
+pub fn set_reminder(app: AppHandle, window: WebviewWindow, st: tauri::State<AppState>, id: String, at: Option<String>) -> Result<(), String> {
     let at = at.map(|a| parse_time(&a).ok_or("That isn't a time.")).transpose()?;
-    let path = st.folder().join(&id);
+    // The note's project may have been renamed since the sticky read it.
+    let path = st.folder().join(st.current_id(window.label(), id));
     let mut p = parse(&fs::read_to_string(&path).map_err(|e| e.to_string())?);
     set_note_reminder(&mut p.fm, at);
     fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
@@ -297,6 +298,8 @@ mod tests {
     fn note(id: &str, reminder: Option<&str>, body: &str) -> Note {
         Note {
             id: id.into(),
+            folder: String::new(),
+            pages: None,
             title: id.into(),
             body: body.into(),
             color: "yellow".into(),

@@ -3,6 +3,8 @@ let notes = [];
 let trashed = [];
 let query = "";
 let view = "notes";
+let folders = null; // the projects and journals; null when the notes folder can't have any
+let folder = localStorage.getItem("folder") || ""; // the project shown; "" for all notes
 
 $("#trashNote").textContent = `Notes in Trash go to the ${SYSTEM_TRASH} after 30 days.`;
 $(".si").innerHTML = ICON.search;
@@ -12,19 +14,197 @@ let lastData = "";
 async function refresh() {
   let data;
   try {
-    data = await Promise.all([invoke("list_notes"), invoke("list_trash")]);
+    data = await Promise.all([invoke("list_notes"), invoke("list_trash"), invoke("list_folders")]);
   } catch (e) {
-    data = [[], trashed];
+    data = [[], trashed, folders];
   }
   // Refreshes come often (window focus, file changes, syncs) and usually
   // change nothing: then leave the board alone.
   const key = JSON.stringify(data);
   if (key === lastData) return;
   lastData = key;
-  [notes, trashed] = data;
+  [notes, trashed, folders] = data;
+  if (folder && !projects().includes(folder)) setFolder("", false);
+  drawFolders();
   draw();
 }
 const refreshSoon = debounce(refresh, 250);
+
+// ---- projects (subfolders of the notes folder)
+const projects = () => (folders || []).filter((f) => !f.journal).map((f) => f.path);
+const folderLabel = (path) => path.split("/").join(" / ");
+const inFolder = (n) => !folder || n.folder === folder || n.folder.startsWith(folder + "/");
+
+function setFolder(path, redraw = true) {
+  folder = path;
+  localStorage.setItem("folder", path);
+  if (!redraw) return;
+  drawFolders();
+  draw();
+}
+
+function drawFolders() {
+  const nav = $("#folders");
+  nav.hidden = !folders;
+  if (!folders) return;
+  const chip = (path, label, icon) => {
+    const b = document.createElement("button");
+    b.className = "fchip" + (path === folder ? " on" : "");
+    b.innerHTML = `${icon || ""}<span class="fname">${esc(label)}</span>`;
+    b.addEventListener("click", () => setFolder(path));
+    if (path !== null) dropTarget(b, path);
+    return b;
+  };
+  const items = [chip("", "All notes")];
+  for (const p of projects()) items.push(chip(p, folderLabel(p), ICON.folder));
+  const more = Object.assign(document.createElement("button"), { className: "fmore", title: "Project options", innerHTML: ICON.more });
+  more.addEventListener("click", (e) => folderMenu(e, folder));
+  items.push(more);
+  const add = Object.assign(document.createElement("button"), { className: "fchip add", innerHTML: `${ICON.plus}<span>New project</span>` });
+  add.addEventListener("click", newProject);
+  items.push(add);
+  nav.replaceChildren(...items);
+}
+
+/** Dropping a card on a project moves the note there; on All notes, out of any. */
+function dropTarget(b, path) {
+  const ok = () => dragging && !dragging._note.pages && dragging._note.folder !== path;
+  b.addEventListener("dragover", (e) => {
+    if (!ok()) return;
+    e.preventDefault();
+    b.classList.add("drop");
+  });
+  b.addEventListener("dragleave", () => b.classList.remove("drop"));
+  b.addEventListener("drop", (e) => {
+    if (!ok()) return;
+    e.preventDefault();
+    const el = dragging;
+    dragging = null; // the drop is a move, not a new order
+    el.classList.remove("dragging");
+    document.body.classList.remove("is-dragging");
+    moveNote(el._note, path);
+  });
+}
+
+async function moveNote(n, to) {
+  try {
+    const id = await invoke("move_note", { id: n.id, folder: to });
+    const from = n.folder;
+    refresh();
+    toast(to ? `Moved to ${folderLabel(to)}` : "Moved out of the project", "Undo", () => invoke("move_note", { id, folder: from }));
+  } catch (err) {
+    toast(String(err));
+    draw();
+  }
+}
+
+/** Asks for a name and hands it to `save`; an error from it is shown and asked again. */
+function askName(title, value, save) {
+  const d = $("#nameDlg");
+  $("#nameTitle").textContent = title;
+  $("#nameInput").value = value;
+  $("#nameErr").hidden = true;
+  $("form", d).onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await save($("#nameInput").value);
+      d.close();
+    } catch (err) {
+      $("#nameErr").textContent = String(err);
+      $("#nameErr").hidden = false;
+    }
+  };
+  d.showModal();
+  $("#nameInput").select();
+}
+$("#nameCancel").addEventListener("click", () => $("#nameDlg").close());
+
+function newProject() {
+  askName("New project", "", async (name) => {
+    const path = await invoke("create_folder", { name });
+    await refresh();
+    setFolder(path);
+  });
+}
+
+/** A small menu under `anchor`: [icon, label, action] rows. */
+function popMenu(anchor, rows) {
+  closePop();
+  const pop = document.createElement("div");
+  pop.className = "pop";
+  for (const [icon, label, action] of rows) {
+    const b = Object.assign(document.createElement("button"), { innerHTML: `${icon}<span>${esc(label)}</span>`, disabled: !action });
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closePop();
+      action();
+    });
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8)) + scrollX + "px";
+  const below = r.bottom + 4 + pop.offsetHeight < innerHeight;
+  pop.style.top = (below ? r.bottom + 4 : Math.max(8, r.top - pop.offsetHeight - 4)) + scrollY + "px";
+  $("button:not(:disabled)", pop)?.focus({ preventScroll: true });
+}
+const closePop = () => document.querySelectorAll(".pop").forEach((p) => p.remove());
+document.addEventListener("click", closePop);
+document.addEventListener("keydown", (e) => e.key === "Escape" && closePop());
+
+function folderMenu(e, path) {
+  e.stopPropagation();
+  const journal = notes.find((n) => n.pages && n.folder === path);
+  const rows = [
+    [ICON.book, journal ? "Open journal" : "Add a daily journal", () => openJournal(path)],
+  ];
+  if (path) {
+    rows.push(
+      [ICON.folder, "Rename project", () =>
+        askName("Rename project", path.split("/").pop(), async (name) => {
+          const to = await invoke("rename_folder", { path, name });
+          folder = to; // before the refresh, which would fall back to All notes
+          localStorage.setItem("folder", to);
+          await refresh();
+          drawFolders();
+        })],
+      [ICON.trash, "Delete project", () => deleteFolder(path, `project “${folderLabel(path)}”`)]
+    );
+  }
+  popMenu(e.currentTarget, rows);
+}
+
+async function openJournal(path) {
+  try {
+    const id = await invoke("create_journal", { folder: path });
+    await invoke("open_sticky", { id });
+    refresh();
+  } catch (err) {
+    toast(String(err));
+  }
+}
+
+async function deleteFolder(path, what) {
+  const count = notes.reduce((sum, n) => sum + (`${n.id}/`.startsWith(path + "/") ? (n.pages ? n.pages.length : 1) : 0), 0);
+  if (!confirm(`Delete the ${what}?${count ? ` Its ${count} note${count > 1 ? "s" : ""} go to Trash.` : ""}`)) return;
+  try {
+    const ids = await invoke("delete_folder", { path });
+    refresh();
+    toast("Deleted", ids.length ? "Undo" : "", async () => {
+      for (const id of ids) await invoke("restore_note", { id });
+    });
+  } catch (err) {
+    toast(String(err));
+  }
+}
+
+function moveMenu(anchor, n) {
+  const rows = projects().filter((p) => p !== n.folder).map((p) => [ICON.folder, folderLabel(p), () => moveNote(n, p)]);
+  if (n.folder) rows.unshift([ICON.x, "No project", () => moveNote(n, "")]);
+  rows.push([ICON.plus, "New project…", () =>
+    askName("New project", "", async (name) => moveNote(n, await invoke("create_folder", { name })))]);
+  popMenu(anchor, rows);
+}
 
 function setView(v) {
   view = v;
@@ -164,7 +344,10 @@ function draw() {
     return drawTrash();
   }
   const q = query.trim().toLowerCase();
-  const shown = notes.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
+  const matches = (n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q);
+  // A search looks at every day of a journal, and shows each day it finds.
+  const days = (n) => n.pages.map((p) => ({ ...n, ...p, id: `${n.id}${p.date}.md`, updated: "", pinned: false, pages: null, day: p.date }));
+  const shown = notes.filter(inFolder).flatMap((n) => (n.pages && q ? days(n) : [n])).filter(matches);
   const pinned = shown.filter((n) => n.pinned);
   const others = shown.filter((n) => !n.pinned);
   fill($("#pinned"), pinned.map(cachedCard));
@@ -177,14 +360,14 @@ function draw() {
   $("#hPinned").hidden = !pinned.length;
   $("#hOthers").hidden = !pinned.length || !others.length;
   $("#empty").hidden = shown.length > 0;
-  $("#empty").textContent = q ? "No matching notes." : "Notes you add appear here.";
+  $("#empty").textContent = q ? "No matching notes." : folder ? "No notes in this project yet." : "Notes you add appear here.";
 }
 
 /** Cards by note id, with what they show: a redraw keeps the cards of notes
  * that didn't change, instead of rendering every note again. */
 const cards = new Map();
 function cachedCard(n) {
-  const sig = JSON.stringify([n.body, n.color, n.pinned, n.open, n.updated, n.reminder, new Date().toDateString(), !query.trim()]);
+  const sig = JSON.stringify([n.body, n.color, n.pinned, n.open, n.updated, n.reminder, !query.trim(), n.pages ? n.pages.map((p) => p.date) : n.day, today(), folder, !folders]);
   const hit = cards.get(n.id);
   if (hit && hit.sig === sig) {
     hit.el._note = n;
@@ -203,19 +386,25 @@ function card(n) {
   el.dataset.id = n.id;
   el.draggable = !query.trim();
   const body = n.body.length > 4000 ? n.body.slice(0, 4000) : n.body;
+  const day = n.pages ? n.pages[0] && n.pages[0].date : n.day;
+  const journal = !!n.pages || !!n.day;
+  const blank = n.pages && !n.pages.length ? "Click to write today's page" : "Empty note";
   el.innerHTML = `
+    ${journal ? `<div class="jhead">${ICON.book}<span>Journal${day ? " · " + esc(dayLabel(day)) : ""}</span></div>` : ""}
     <button class="pin" data-a="pin" title="${n.pinned ? "Unpin" : "Pin note"}">${ICON.pin}</button>
-    <div class="md">${body.trim() ? render(body) : '<p style="opacity:.5">Empty note</p>'}</div>
+    <div class="md">${body.trim() ? render(body) : `<p style="opacity:.5">${blank}</p>`}</div>
     <footer>
+      ${n.folder && n.folder !== folder ? `<span class="chip" title="Project">${esc(folderLabel(n.folder))}</span>` : ""}
       ${n.open ? '<span class="chip">On desktop</span>' : ""}
       ${parseWhen(n.reminder) ? reminderChip(parseWhen(n.reminder)) : ""}
       <span class="when">${esc(n.updated || "")}</span>
       <span class="acts">
-        <button data-a="remind" title="Remind me">${ICON.bell}</button>
+        ${n.pages && !n.pages.length ? "" : `<button data-a="remind" title="Remind me">${ICON.bell}</button>`}
         <button data-a="open" title="Put on desktop">${ICON.pop}</button>
-        <button data-a="color" title="Background color">${ICON.palette}</button>
-        <button data-a="share" title="Share">${ICON.share}</button>
-        <button data-a="del" title="Delete note">${ICON.trash}</button>
+        ${folders && !journal ? `<button data-a="move" title="Move to a project">${ICON.folder}</button>` : ""}
+        ${n.pages && !n.pages.length ? "" : `<button data-a="color" title="Background color">${ICON.palette}</button>
+        <button data-a="share" title="Share">${ICON.share}</button>`}
+        <button data-a="del" title="${n.pages ? "Delete journal" : "Delete note"}">${ICON.trash}</button>
       </span>
     </footer>`;
   fillPreviews(el).then(markClippedSoon); // a loaded preview can make the card taller
@@ -262,7 +451,7 @@ function card(n) {
       const base = { body: n.body, color: n.color };
       n.body = toggleTask(n.body, +cb.closest(".task").dataset.line);
       draw();
-      await invoke("save_note", { id: n.id, body: n.body, color: n.color, base });
+      await invoke("save_note", { id: fileId(n), body: n.body, color: n.color, base });
       return;
     }
     const btn = e.target.closest("button[data-a]");
@@ -271,6 +460,7 @@ function card(n) {
       await invoke("open_sticky", { id: n.id });
     } else if (action === "pin") {
       e.stopPropagation();
+      if (n.day || (n.pages && !n.pages.length)) return toast("Write something in the journal first.");
       n.pinned = !n.pinned;
       draw();
       await invoke("set_pinned", { id: n.id, pinned: n.pinned });
@@ -280,11 +470,15 @@ function card(n) {
     } else if (action === "color") {
       e.stopPropagation();
       togglePalette(el, n);
+    } else if (action === "move") {
+      e.stopPropagation();
+      moveMenu(btn, n);
     } else if (action === "share") {
       e.stopPropagation();
       toggleShare(el, n);
     } else if (action === "del") {
       e.stopPropagation();
+      if (n.pages) return deleteFolder(n.id.slice(0, -1), n.folder ? `journal of “${folderLabel(n.folder)}”` : "journal");
       const tid = await invoke("delete_note", { id: n.id });
       refresh();
       if (tid) toast("Note moved to Trash", "Undo", () => invoke("restore_note", { id: tid }));
@@ -300,7 +494,7 @@ function askReminder(n) {
     reminderForm(`Remind me: ${n.title}`, parseWhen(n.reminder), async (at) => {
       dlg.close();
       try {
-        await invoke("set_reminder", { id: n.id, at: at ? whenText(at) : null });
+        await invoke("set_reminder", { id: fileId(n), at: at ? whenText(at) : null });
       } catch (e) {
         toast(`Couldn't set the reminder: ${e}`);
       }
@@ -330,6 +524,9 @@ function moveOver(el, e) {
   layoutBoard();
 }
 
+/** The file behind a card: for a journal, its latest day's page. */
+const fileId = (n) => (n.pages ? `${n.id}${n.pages[0].date}.md` : n.id);
+
 for (const grid of [$("#pinned"), $("#grid")]) {
   grid.addEventListener("dragover", (e) => {
     if (!dragging) return;
@@ -354,7 +551,11 @@ async function finishDrag() {
   const n = notes.find((x) => x.id === el.dataset.id);
   const nowPinned = el.parentNode.dataset.pinned === "1";
   const all = [...document.querySelectorAll(".card")].map((c) => c.dataset.id);
-  notes.sort((a, b) => all.indexOf(a.id) - all.indexOf(b.id));
+  // Notes of other projects aren't on the board now: they keep their places.
+  const byId = new Map(notes.map((x) => [x.id, x]));
+  const seen = new Set(all);
+  let next = 0;
+  notes = notes.map((x) => (seen.has(x.id) ? byId.get(all[next++]) : x));
   if (n && n.pinned !== nowPinned) {
     n.pinned = nowPinned;
     await invoke("set_pinned", { id: n.id, pinned: nowPinned });
@@ -384,7 +585,7 @@ function toggleShare(el, n) {
     b.addEventListener("click", async () => {
       pal.remove();
       try {
-        await s.run(n);
+        await s.run({ ...n, id: fileId(n) });
         if (s.done) toast(s.done);
       } catch (err) {
         toast(String(err));
@@ -403,7 +604,7 @@ function togglePalette(el, n) {
       const base = { body: n.body, color: n.color };
       n.color = c;
       el.dataset.c = c;
-      await invoke("save_note", { id: n.id, body: n.body, color: c, base });
+      await invoke("save_note", { id: fileId(n), body: n.body, color: c, base });
     })
   );
 }
@@ -496,7 +697,7 @@ async function closeComposer(asSticky = false) {
   $("#cCollapsed").hidden = false;
   delete composer.dataset.c;
   if (text.trim() || asSticky) {
-    const id = await invoke("create_note", { color: cColor, body: text });
+    const id = await invoke("create_note", { color: cColor, body: text, folder });
     if (asSticky) await invoke("open_sticky", { id });
   }
   cColor = "yellow";
@@ -516,7 +717,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !cAdding && !$("#cExpanded").hidden) closeComposer(false);
   if (e.ctrlKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
-    invoke("new_sticky", { color: "yellow" });
+    invoke("new_sticky", { color: "yellow", folder });
   }
   if (e.ctrlKey && e.key.toLowerCase() === "f") {
     e.preventDefault();

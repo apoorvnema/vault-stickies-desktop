@@ -31,7 +31,27 @@ body.pinned #pin { opacity: .9; }
 body.pinned #pin svg { fill: currentColor; }
 
 /* Rolled up: only the title bar is left */
-body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu, body.collapsed .noterem { display: none !important; }
+body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu, body.collapsed .days, body.collapsed .cal, body.collapsed .noterem { display: none !important; }
+
+/* A journal: the day shown, and a small calendar to choose another */
+.days { flex: none; display: flex; align-items: center; gap: 2px; padding: 4px 6px 0; font-size: 13px; }
+.db { width: 28px; height: 26px; display: grid; place-items: center; border-radius: 4px; opacity: .75; }
+.db svg { width: 15px; height: 15px; }
+.dlabel { padding: 3px 8px; border-radius: 4px; font-weight: 600; white-space: nowrap; }
+.dtoday { margin-left: auto; padding: 3px 9px; border-radius: 4px; font-size: 12px; opacity: .8; }
+.db:hover, .dlabel:hover, .dtoday:hover, .cal button:hover { background: var(--note-hover); opacity: 1; }
+.cal {
+  position: absolute; z-index: 12; top: 66px; left: 8px; width: 224px; padding: 8px;
+  border-radius: 8px; background: var(--paper); border: 1px solid var(--note-line); box-shadow: 0 4px 16px rgba(0,0,0,.25); font-size: 12.5px;
+}
+.cal .chead { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 4px; }
+.cal .cgrid { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+.cal .cgrid span { opacity: .55; font-size: 11px; padding: 2px 0; }
+.cal .cgrid button { position: relative; height: 27px; border-radius: 4px; }
+.cal .cgrid button.has { font-weight: 700; }
+.cal .cgrid button.has::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+.cal .cgrid button.now { box-shadow: inset 0 0 0 1px currentColor; }
+.cal .cgrid button.on { background: var(--bar); }
 
 /* Editor: one div per Markdown line */
 #editor {

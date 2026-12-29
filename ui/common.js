@@ -52,6 +52,10 @@ const ICON = {
   min: '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
   expand: '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
   sync: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  book: '<svg viewBox="0 0 24 24"><path d="M5 4a2 2 0 0 1 2-2h12v20H7a2 2 0 0 1-2-2zM5 18a2 2 0 0 1 2-2h12M9 7h6"/></svg>',
+  prev: '<svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>',
+  next: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
   settings: '<svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>',
 };
 
@@ -124,6 +128,27 @@ async function fillPreviews(root, onTitle) {
 function doneLastLines(lines) {
   const infos = lines.map(parseListLine);
   return doneLast(lines.length, (i) => infos[i]);
+}
+
+// ---- journal dates, as in the page's file name (2026-12-29)
+function dayKey(d) {
+  const two = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+const today = () => dayKey(new Date());
+/** Noon, so that adding days never trips over a clock change. */
+const dayDate = (key) => new Date(`${key}T12:00:00`);
+function addDays(key, n) {
+  const d = dayDate(key);
+  d.setDate(d.getDate() + n);
+  return dayKey(d);
+}
+function dayLabel(key) {
+  if (key === today()) return "Today";
+  if (key === addDays(today(), -1)) return "Yesterday";
+  const d = dayDate(key);
+  const year = d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year });
 }
 
 /** Small, safe Markdown renderer: headings, lists, checklists, rules, inline marks. */
