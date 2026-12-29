@@ -58,6 +58,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 - Pin notes to a Pinned section. Drag cards to reorder, or drag one between sections to pin or unpin it.
 - A note you edit jumps back to the top, like Keep. The order is the same on every device.
 - Link-only lines show as preview cards (title, description, image).
+- Images and drawings: the buttons in "Take a note…", or paste or drop image files on the board, make a note with them.
 - Share a note from its card or a sticky's **⋯** menu: **Copy as Markdown**, **Save as .md…** or **Show in folder**. Only the note's text is shared, without the frontmatter.
 - Trash: deleted notes can be restored. After 30 days they move to the system's own trash (the Recycle Bin on Windows).
 
@@ -70,6 +71,8 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   - Live Markdown: `# `, `## `, `- `, `[] `, `---`, `**bold**`, `*italic*`, `~~strike~~`, `==highlight==`, `` `code` ``.
   - `/` at the start of a line opens a menu: text, headings, lists, checklist, divider, Markdown source.
   - Paste a link on its own to get a preview card.
+  - Images: paste them, drop files on the sticky, or use the image button. A click opens the image in the system's viewer.
+  - Drawings: the pen button opens a board with a pen, a highlighter, an eraser and undo. Click a drawing to change it.
   - A **#** button (or Ctrl+M) switches to raw Markdown and back.
 - Shortcuts:
 
@@ -134,6 +137,20 @@ Times are local: 18:00 is 18:00 wherever the device is. Stopping a reminder remo
 
 Saving preserves any other frontmatter keys. It also keeps a trailing
 `%% auto-links:start %% … %% auto-links:end %%` block (used for Obsidian links) untouched.
+
+### Images and drawings
+
+Images are files in `attachments/` in the notes folder. A note shows one with a line
+such as `![[Photo 2026-12-29 121530 a1b2.jpg]]`, which Obsidian shows too. Photos added in
+the app are shrunk to 2048 pixels and lose hidden data such as where they were taken
+(animated GIFs are kept as they are).
+
+A drawing is an SVG file with one `<path>` per stroke on a white sheet, marked with
+`data-app="vault-stickies"`. A changed drawing gets a new file, so files never change once
+written and need no merging when they sync.
+
+An image that no note uses any more moves to `.trash/attachments/`, and is deleted after
+30 days. Only files that the apps named themselves are cleaned up.
 
 ## Develop
 

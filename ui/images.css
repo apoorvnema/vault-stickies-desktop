@@ -1,0 +1,29 @@
+/* Images in notes */
+.pic { display: block; margin: 4px 0; }
+.pic img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.pic-inline { max-width: 100%; max-height: 120px; vertical-align: middle; border-radius: 6px; }
+.pic-none { display: none; align-items: center; gap: 8px; padding: 14px 12px; border: 1px dashed currentColor; border-radius: 8px; font-size: 12.5px; font-weight: 400; opacity: .6; }
+.pic.missing img { display: none; }
+.pic.missing .pic-none { display: flex; }
+.card .pic img { width: 100%; max-height: 190px; object-fit: cover; }
+.card .pic:has(+ .pic) img, .card .pic + .pic img { max-height: 90px; }
+
+/* The drawing board: always a white sheet, whatever the note's color */
+.draw { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; background: #f1f3f4; color: #202124; user-select: none; }
+.draw canvas { flex: 1; min-height: 0; width: 100%; background: #fff; touch-action: none; cursor: crosshair; }
+.draw-top, .draw-tools { flex: none; display: flex; align-items: center; gap: 2px; padding: 4px 8px; }
+.draw-top span { flex: 1; }
+.draw-tools { flex-wrap: wrap; justify-content: center; }
+.draw-tools i { width: 1px; height: 20px; margin: 0 4px; background: rgba(0, 0, 0, .15); }
+.draw button:not(.text-btn) { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 6px; }
+.draw button:hover { background: rgba(0, 0, 0, .07); }
+.draw button:disabled { opacity: .3; pointer-events: none; }
+.draw button.on { background: rgba(26, 115, 232, .16); }
+.draw .text-btn { padding: 6px 12px; border-radius: 6px; font-size: 14px; font-weight: 500; }
+.draw .draw-done { background: #202124; color: #fff; }
+.draw .draw-done:hover { background: #3c4043; }
+.draw [data-s] b { display: block; border-radius: 50%; background: currentColor; }
+.draw [data-ink] { width: 26px !important; }
+.draw [data-ink] b { width: 18px; height: 18px; border-radius: 50%; }
+.draw [data-ink].on { background: none; }
+.draw [data-ink].on b { box-shadow: 0 0 0 2px #f1f3f4, 0 0 0 4px #1a73e8; }

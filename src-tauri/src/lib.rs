@@ -21,6 +21,7 @@ use std::{
 use regex::Regex;
 
 mod cloud;
+mod images;
 #[cfg(target_os = "linux")]
 mod linux_theme;
 #[cfg(target_os = "macos")]
@@ -319,6 +320,7 @@ fn apply_theme(app: &AppHandle) {
 
 fn title_of(body: &str, fallback: &str) -> String {
     for line in body.lines() {
+        let line = images::without_embeds(line);
         let mut t = line.trim().trim_start_matches(|c: char| "#->* ".contains(c));
         for p in ["[ ] ", "[x] ", "[X] "] {
             t = t.strip_prefix(p).unwrap_or(t);
@@ -878,6 +880,7 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
         // Edited notes jump back to the top of the board, like Keep.
         fm_remove(&mut p.fm, "order");
     }
+    let (had, has) = (images::embeds(&p.body), images::embeds(&text));
     p.body = text;
     // A color this editor didn't touch stays as it is in the file.
     let color = color.filter(|c| valid_color(c)).filter(|c| !(exists && base.is_some_and(|b| b.color == *c)));
@@ -892,6 +895,9 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
         fm_set(&mut p.fm, "tags", "[sticky]");
     }
     fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
+    // Images taken out of the note go to the trash, and return with an undo.
+    images::bring_back(dir, &has);
+    images::drop_unused(dir, &had.difference(&has).cloned().collect());
     Ok(Saved { id: id.to_string(), body: p.body, color: c, copy })
 }
 
@@ -1044,31 +1050,48 @@ fn restore_note(st: tauri::State<AppState>, id: String) -> Result<String, String
     let dir = st.folder();
     let nid = unique_name(&dir, stem(&id));
     fs::rename(trash_dir(&st).join(&id), dir.join(&nid)).map_err(|e| e.to_string())?;
+    images::touch(&dir.join(&nid));
+    images::bring_back(&dir, &images_of(&dir.join(&nid)));
     Ok(nid)
+}
+
+/// The images a note file shows.
+fn images_of(path: &Path) -> std::collections::BTreeSet<String> {
+    fs::read_to_string(path).map(|t| images::embeds(&t)).unwrap_or_default()
 }
 
 /// "Delete forever" still goes through the system's own trash.
 #[tauri::command]
 fn delete_forever(st: tauri::State<AppState>, id: String) -> Result<(), String> {
-    trash::delete(trash_dir(&st).join(&id)).map_err(|e| e.to_string())
+    let path = trash_dir(&st).join(&id);
+    let shown = images_of(&path);
+    trash::delete(path).map_err(|e| e.to_string())?;
+    images::drop_unused(&st.folder(), &shown);
+    Ok(())
 }
 
 #[tauri::command]
 fn empty_trash(st: tauri::State<AppState>) -> Result<(), String> {
     let dir = trash_dir(&st);
+    let mut shown = std::collections::BTreeSet::new();
     if let Ok(rd) = fs::read_dir(&dir) {
         for e in rd.filter_map(|e| e.ok()) {
             if e.path().extension().map(|x| x == "md").unwrap_or(false) {
+                let images = images_of(&e.path());
                 trash::delete(e.path()).map_err(|e| e.to_string())?;
+                shown.extend(images);
             }
         }
     }
+    images::drop_unused(&st.folder(), &shown);
     Ok(())
 }
 
 fn purge_old_trash(st: &AppState) {
+    images::purge(&st.folder(), TRASH_DAYS);
     let Ok(rd) = fs::read_dir(trash_dir(st)) else { return };
-    for e in rd.filter_map(|e| e.ok()) {
+    let mut shown = std::collections::BTreeSet::new();
+    for e in rd.filter_map(|e| e.ok()).filter(|e| e.path().is_file()) {
         let old = e
             .metadata()
             .and_then(|m| m.modified())
@@ -1077,9 +1100,13 @@ fn purge_old_trash(st: &AppState) {
             .map(|d| d.as_secs() > TRASH_DAYS * 86_400)
             .unwrap_or(false);
         if old {
-            let _ = trash::delete(e.path());
+            let images = images_of(&e.path());
+            if trash::delete(e.path()).is_ok() {
+                shown.extend(images);
+            }
         }
     }
+    images::drop_unused(&st.folder(), &shown);
 }
 
 // ---------------------------------------------------------------- link previews
@@ -1819,6 +1846,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
+        .register_asynchronous_uri_scheme_protocol(images::SCHEME, |ctx, request, responder| {
+            let dir = ctx.app_handle().state::<AppState>().folder();
+            // Reads a file: not on the window's own thread.
+            std::thread::spawn(move || responder.respond(images::serve(&dir, &request)));
+        })
         .setup(|app| {
             let cfg_path = app.path().app_config_dir()?.join("settings.json");
             let saved: Settings = fs::read_to_string(&cfg_path)
@@ -1965,7 +1997,11 @@ pub fn run() {
             get_sync_settings,
             set_sync_settings,
             test_sync,
-            import_sync_link
+            import_sync_link,
+            images::add_image,
+            images::clipboard_image,
+            images::read_drawing,
+            images::open_image
         ])
         .build(tauri::generate_context!())
         .expect("error while building Vault Stickies")
