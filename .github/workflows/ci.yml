@@ -19,7 +19,9 @@ jobs:
           workspaces: src-tauri
       - name: Check UI scripts
         shell: bash
-        run: for f in ui/*.js; do node --check "$f"; done
+        run: |
+          for f in ui/*.js; do node --check "$f"; done
+          node --test tests/*.test.js
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test

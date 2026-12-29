@@ -92,7 +92,7 @@ pub struct Item {
 pub fn items(body: &str) -> Vec<Item> {
     let item = |line| {
         let (task, text) = crate::checklist::parse_task(line)?;
-        Some(Item { text: strip(text), done: task.checked, at: of_item(text)? })
+        Some(Item { text: strip(text), done: task.checked == Some(true), at: of_item(text)? })
     };
     body.lines().filter_map(item).collect()
 }
