@@ -1649,7 +1649,9 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 }
 
 /// The newest GitHub release, when it is newer than `current` (Mac and
-/// Linux, which the Windows updater's `latest.json` doesn't cover).
+/// Linux, which the Windows updater's `latest.json` doesn't cover). The Mac
+/// files are added to a release later, by hand, so a Mac hears about a
+/// version only once its .dmg is there.
 async fn check_release(current: String) -> Result<Option<UpdateInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let v: serde_json::Value = ureq::get("https://api.github.com/repos/apoorvnema/vault-stickies-desktop/releases/latest")
@@ -1659,7 +1661,8 @@ async fn check_release(current: String) -> Result<Option<UpdateInfo>, String> {
             .map_err(|e| e.to_string())
             .and_then(|r| serde_json::from_reader(r.into_reader()).map_err(|e| e.to_string()))?;
         let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-        Ok(newer(&tag, &current).then(|| UpdateInfo {
+        let ready = !cfg!(target_os = "macos") || has_dmg(&v);
+        Ok((ready && newer(&tag, &current)).then(|| UpdateInfo {
             version: tag,
             notes: v["body"].as_str().unwrap_or("").to_string(),
             portable: true,
@@ -1667,6 +1670,13 @@ async fn check_release(current: String) -> Result<Option<UpdateInfo>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// True when a GitHub release (its API JSON) has the Mac app attached.
+fn has_dmg(release: &serde_json::Value) -> bool {
+    release["assets"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|x| x["name"].as_str().is_some_and(|n| n.ends_with("_macOS.dmg"))))
 }
 
 /// True when version `a` (e.g. "0.6.0") is newer than `b`.
@@ -2025,6 +2035,18 @@ mod tests {
         assert!(!newer("0.5.0", "0.5.0"));
         assert!(!newer("0.4.9", "0.5.0"));
         assert!(!newer("", "0.5.0"));
+    }
+
+    #[test]
+    fn mac_waits_for_its_dmg() {
+        let rel = |names: &[&str]| {
+            let assets: Vec<_> = names.iter().map(|n| serde_json::json!({ "name": n })).collect();
+            serde_json::json!({ "assets": assets })
+        };
+        assert!(has_dmg(&rel(&["latest.json", "Vault-Stickies_0.8.0_macOS.dmg"])));
+        assert!(!has_dmg(&rel(&["latest.json", "Vault-Stickies_0.8.0_linux_x64.deb"])));
+        assert!(!has_dmg(&rel(&[])));
+        assert!(!has_dmg(&serde_json::json!({})));
     }
     use super::*;
 
