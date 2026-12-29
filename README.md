@@ -65,7 +65,10 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 - Top bar buttons: **+** new note, pin, **–** roll up to the title bar (double-clicking the bar does the same), **⋯** colors and menu, **×** close.
 - Each sticky's position and size are remembered, and open stickies reopen at startup.
 - Rich editing:
-  - Real checkboxes. Enter continues a list, Enter on an empty item ends it, Backspace removes the checkbox or bullet, Tab indents.
+  - Real checkboxes. Enter continues a list, Enter on an empty item ends it, Backspace removes the checkbox, bullet or number, Tab indents.
+  - Ticked items show last. The file keeps their place, so an unticked item goes back to where it was.
+  - Drag a row by the grip on its left, sideways to change its level. Items under it come along.
+  - `1. ` starts a numbered list, which numbers itself.
   - Live Markdown: `# `, `## `, `- `, `[] `, `---`, `**bold**`, `*italic*`, `~~strike~~`, `==highlight==`, `` `code` ``.
   - `/` at the start of a line opens a menu: text, headings, lists, checklist, divider, Markdown source.
   - Paste a link on its own to get a preview card.
@@ -79,6 +82,8 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   | Ctrl+T | Strikethrough |
   | Ctrl+H | Highlight |
   | Ctrl+L | Checklist |
+  | Alt+Up, Alt+Down | Move the row |
+  | Ctrl+Z, Ctrl+Y | Undo, redo |
   | Ctrl+N | New note |
   | Ctrl+W | Close sticky |
 
@@ -87,7 +92,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   - **When it syncs:** about 2 s after you edit a note. It also checks for changes from other devices every 30 s, which costs one small request.
   - **Same layout as Remotely Save and Remotely Sync:** the app writes the server in the same layout and encryption as the [Remotely Save](https://github.com/remotely-save/remotely-save) plugin (including its default RClone encryption) and the [Remotely Sync](https://github.com/sboesen/remotely-sync) fork. Point both at the same server, folder and password, and Obsidian keeps syncing the vault alongside the app. **Import from Remotely Save or Sync…** fills the form from the plugin's export links: Remotely Save exports in parts, so import the "Basic And Advanced" part and your service's part (for example "S3"), one after the other.
   - **Takes turns with Obsidian:** when Obsidian syncs the same vault on this computer, the app and Obsidian never sync at the same moment (with bridge plugin 1.3.0 or later). The app writes `.stickies-app-sync.json` while it syncs and waits while the bridge's `.stickies-sync.json` says Obsidian is syncing; if both start at once, the app gives way. Before Obsidian syncs, the bridge asks the app to sync first, so edits made on two devices are merged by the app; Remotely Sync, which keeps only the newest copy, then finds nothing left to decide.
-  - **Edits on two devices:** they are merged, checklists item by item. If the same lines changed, both versions are kept, one as `Title (conflict <device> <time>).md`. An open sticky merges in the same way with edits made in Obsidian.
+  - **Edits on two devices:** they are merged, lists item by item. If the same lines changed, both versions are kept, one as `Title (conflict <device> <time>).md`. An open sticky merges in the same way with edits made in Obsidian.
   - **Deletes:** a note deleted on another device goes to Trash here.
   - **Passwords:** stored in the Windows Credential Manager, the Mac's Keychain, or the Linux desktop's keyring.
   - **Notes outside a vault:** they sync to `Vault Stickies/Sticky/` on the server.

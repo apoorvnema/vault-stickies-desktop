@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <title>Sticky</title>
-  <link rel="stylesheet" href="common.css?v=20261226033000" />
-  <link rel="stylesheet" href="sticky.css?v=20261226033000" />
+  <link rel="stylesheet" href="common.css?v=20261229130000" />
+  <link rel="stylesheet" href="sticky.css?v=20261229130000" />
 </head>
 <body class="sticky" data-c="yellow">
   <div class="bar" id="bar">
@@ -24,6 +24,8 @@
 
   <div id="editor" class="md content" contenteditable="true" spellcheck="true"></div>
   <textarea id="src" class="content" hidden spellcheck="false" placeholder="Write Markdown…"></textarea>
+  <div id="grip" class="grip" title="Drag to move (Alt+Up, Alt+Down)" hidden></div>
+  <div id="dropAt" class="drop-at" hidden></div>
   <div id="slash" class="slash" hidden></div>
 
   <div id="fmt" class="fmt">
@@ -32,12 +34,14 @@
     <button data-cmd="strikeThrough" title="Strikethrough (Ctrl+T)"><s>S</s></button>
     <button data-cmd="mark" title="Highlight (Ctrl+H)"><mark>H</mark></button>
     <button data-kind="bul" title="Bulleted list"><span class="ic" data-i="list"></span></button>
+    <button data-kind="num" title="Numbered list"><span class="ic" data-i="numbers"></span></button>
     <button data-kind="task" title="Checklist (Ctrl+L)"><span class="ic" data-i="check"></span></button>
     <span class="fsp"></span>
     <button id="srcBtn" title="Markdown source (Ctrl+M)"><span class="ic" data-i="code"></span></button>
   </div>
 
-  <script src="common.js?v=20261226033000"></script>
-  <script src="sticky.js?v=20261226033000"></script>
+  <script src="lists.js?v=20261229130000"></script>
+  <script src="common.js?v=20261229130000"></script>
+  <script src="sticky.js?v=20261229130000"></script>
 </body>
 </html>

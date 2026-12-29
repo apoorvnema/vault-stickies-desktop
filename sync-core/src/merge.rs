@@ -1,9 +1,10 @@
 //! Three-way merge for sticky notes. Frontmatter is merged key by key (when
 //! both sides changed a key, the side with the later `updated:` wins), the body
-//! item by item for checklists, otherwise line by line. A body conflict returns
+//! line by line, or item by item where lists need it. A body conflict returns
 //! `None`: the caller keeps both versions.
 
 use crate::checklist;
+use std::collections::HashMap;
 
 /// Splits `---\n...\n---\n` frontmatter from the body. No frontmatter gives
 /// an empty list.
@@ -82,7 +83,55 @@ pub fn merge_body(base: &str, ours: &str, theirs: &str) -> Option<String> {
     if ours == base {
         return Some(theirs.to_string());
     }
-    checklist::merge(base, ours, theirs).or_else(|| diffy::merge(base, ours, theirs).ok())
+    // One new row renumbers all below it, so numbers are left out of the merge.
+    if let (Some(b), Some(o), Some(t)) = (checklist::unnumber(base), checklist::unnumber(ours), checklist::unnumber(theirs)) {
+        return merge_text(&b, &o, &t).map(|m| checklist::number(&m));
+    }
+    merge_text(base, ours, theirs)
+}
+
+fn merge_text(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    let by_item = || checklist::merge(base, ours, theirs);
+    let lines = diffy::merge(base, ours, theirs).ok();
+    let found = lines.as_deref().map_or(Moved::Well, |m| moved(base, ours, theirs, m));
+    if [base, ours, theirs].into_iter().any(checklist::has_tasks) || found != Moved::Well {
+        by_item().or(lines.filter(|_| found != Moved::Doubled))
+    } else {
+        lines.or_else(by_item)
+    }
+}
+
+/// What a line merge, which knows no moves, did to lines that were moved.
+#[derive(PartialEq)]
+enum Moved {
+    Well,
+    /// A line deleted on one side is back, because the other side moved it.
+    Revived,
+    /// A line moved on both sides is in both places.
+    Doubled,
+}
+
+fn moved(base: &str, ours: &str, theirs: &str, merged: &str) -> Moved {
+    fn count(body: &str) -> HashMap<&str, usize> {
+        let mut n = HashMap::new();
+        for text in body.lines().map(checklist::text_of).filter(|t| !t.is_empty()) {
+            *n.entry(text).or_default() += 1;
+        }
+        n
+    }
+    let (b, o, t) = (count(base), count(ours), count(theirs));
+    let mut out = Moved::Well;
+    for (text, n) in count(merged) {
+        let was = b.get(text).copied().unwrap_or(0);
+        let (x, y) = (o.get(text).copied().unwrap_or(0), t.get(text).copied().unwrap_or(0));
+        if n > was && was > 0 && x == was && y == was {
+            return Moved::Doubled;
+        }
+        if n > x.min(y) && x.min(y) < was && x.max(y) == was {
+            out = Moved::Revived;
+        }
+    }
+    out
 }
 
 /// Merges two edits of `base`. `None` means the body edits overlap.
@@ -251,6 +300,100 @@ mod tests {
         let ours = "# Shop\n- [ ] eggs\n- [x] milk\n\nCall mum\n";
         let theirs = "# Shop\n- [ ] milk\n- [x] eggs\n\nCall mum\n";
         assert_eq!(merge_note(base, ours, theirs).unwrap(), "# Shop\n- [x] eggs\n- [x] milk\n\nCall mum\n");
+    }
+
+    const STEPS: &str = "Plan\n1. one\n2. two\n3. three\n4. four\n";
+
+    #[test]
+    fn numbered_lists_merge_and_stay_numbered() {
+        // A row added on top on one side, one at the end on the other.
+        let ours = "Plan\n1. zero\n2. one\n3. two\n4. three\n5. four\n";
+        let theirs = "Plan\n1. one\n2. two\n3. three\n4. four\n5. five\n";
+        let want = "Plan\n1. zero\n2. one\n3. two\n4. three\n5. four\n6. five\n";
+        assert_eq!(merge_note(STEPS, ours, theirs).as_deref(), Some(want));
+        assert_eq!(merge_note(STEPS, theirs, ours).as_deref(), Some(want));
+        // The first row deleted, another reworded.
+        let ours = "Plan\n1. two\n2. three\n3. four\n";
+        let theirs = STEPS.replace("four", "for");
+        assert_eq!(merge_note(STEPS, ours, &theirs).as_deref(), Some("Plan\n1. two\n2. three\n3. for\n"));
+    }
+
+    #[test]
+    fn numbers_typed_by_hand_are_left_alone() {
+        let base = "1. a\n1. b\n1. c\n\nx\n";
+        let m = merge_note(base, &base.replace("x", "y"), &base.replace("1. a", "1. aa")).unwrap();
+        assert_eq!(m, "1. aa\n1. b\n1. c\n\ny\n");
+    }
+
+    #[test]
+    fn a_row_dragged_on_both_sides_is_not_doubled() {
+        let base = "- one\n- two\n- three\n- four\n- five\n";
+        let ours = "- two\n- three\n- one\n- four\n- five\n";
+        let theirs = "- two\n- three\n- four\n- five\n- one\n";
+        assert_eq!(merge_note(base, ours, theirs).as_deref(), Some(ours));
+        // Plain lines: better two copies of the note than one with the line twice.
+        let plain = |s: &str| s.replace("- ", "");
+        assert_eq!(merge_note(&plain(base), &plain(ours), &plain(theirs)), None);
+    }
+
+    #[test]
+    fn dragging_one_row_and_ticking_another_merge() {
+        let ours = "- [ ] two\n- [ ] three\n- [ ] four\n- [ ] one\n- [ ] five\n";
+        let theirs = LIST.replace("[ ] four", "[x] four");
+        let want = "- [ ] two\n- [ ] three\n- [x] four\n- [ ] one\n- [ ] five\n";
+        assert_eq!(merge_note(LIST, ours, &theirs).as_deref(), Some(want));
+    }
+
+    /// Rows of any kind of list added, deleted and dragged on two sides:
+    /// whatever merges has each row once.
+    #[test]
+    fn random_moves_lose_and_double_nothing() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut below = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for (kind, least) in [("- ", 15_000), ("1. ", 15_000), ("- [ ] ", 15_000), ("", 5_000)] {
+            let text = |l: &[String]| checklist::number(&l.iter().map(|t| format!("{kind}{t}\n")).collect::<String>());
+            let mut merged = 0;
+            for round in 0..20_000 {
+                let base: Vec<String> = (0..1 + below(6)).map(|i| format!("row {i}")).collect();
+                let mut side = |name: &str| {
+                    let mut l = base.clone();
+                    for e in 0..1 + below(2) {
+                        let at = below(l.len() + 1);
+                        match below(4) {
+                            0 => l.insert(at, format!("{name} {e}")),
+                            1 if at < l.len() => drop(l.remove(at)),
+                            _ if at < l.len() => {
+                                let row = l.remove(at);
+                                l.insert(below(l.len() + 1), row);
+                            }
+                            _ => {}
+                        }
+                    }
+                    l
+                };
+                let (ours, theirs) = (side("ours"), side("theirs"));
+                let (b, o, t) = (text(&base), text(&ours), text(&theirs));
+                let Some(m) = merge_note(&b, &o, &t) else { continue };
+                merged += 1;
+                let mut want: Vec<&String> = base.iter().filter(|r| ours.contains(r) && theirs.contains(r)).collect();
+                want.extend(ours.iter().chain(&theirs).filter(|r| !base.contains(r)));
+                want.sort();
+                let mut got: Vec<&str> = m.lines().map(checklist::text_of).collect();
+                got.sort();
+                // Plain text that one side deleted and the other moved is kept, to be safe.
+                if kind.is_empty() {
+                    got.retain(|r| want.iter().any(|w| w == r) || !base.iter().any(|b| b == r));
+                }
+                assert_eq!(got, want, "round {round}\n{b}--\n{o}--\n{t}--\n{m}");
+                assert_eq!(checklist::number(&m), m);
+            }
+            assert!(merged >= least, "{kind:?}: only {merged} of 20000 merged");
+        }
     }
 
     /// Random edits of a list on two sides: whatever merges keeps every tick,

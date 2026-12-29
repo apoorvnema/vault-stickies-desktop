@@ -38,10 +38,10 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: non
 /* Editor: one div per Markdown line */
 #editor {
   flex: 1; min-height: 0; overflow-y: auto; position: relative;
-  padding: 10px 14px 12px; outline: none; cursor: text; user-select: text;
+  padding: 10px 14px 12px 18px; outline: none; cursor: text; user-select: text;
 }
 #editor.empty::before {
-  content: "Take a note…"; position: absolute; left: 14px; top: 10px;
+  content: "Take a note…"; position: absolute; left: 18px; top: 10px;
   opacity: .45; pointer-events: none;
 }
 #editor .ln { min-height: 1.5em; }
@@ -50,6 +50,11 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: non
 #editor .ln.h3 { font-weight: 650; }
 #editor .ln.bul { position: relative; padding-left: 18px; }
 #editor .ln.bul::before { content: "•"; position: absolute; left: 4px; opacity: .8; }
+#editor .ln.num { position: relative; padding-left: 26px; }
+#editor .ln.num::before {
+  content: attr(data-n) attr(data-d); position: absolute; right: calc(100% - 21px); white-space: nowrap;
+  opacity: .8; font-variant-numeric: tabular-nums;
+}
 #editor .ln.task { position: relative; padding-left: 26px; }
 #editor .ln.task .cb {
   position: absolute; left: 2px; top: 3px; width: 16px; height: 16px; margin: 0;
@@ -66,6 +71,19 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: non
 #editor .ln.task.done { color: rgba(43, 42, 39, .55); }
 [data-c="charcoal"] #editor .ln.task.done { color: rgba(236, 233, 223, .55); }
 #editor a { cursor: pointer; }
+
+/* Moving rows: a grip beside the row under the mouse, and a line where it will land */
+.grip {
+  position: fixed; z-index: 2; width: 16px; height: 23px; padding: 4px 3px; cursor: grab; touch-action: none; opacity: .4;
+  background: radial-gradient(circle, currentColor 1.1px, transparent 1.5px) 0 0 / 5px 5px content-box content-box;
+}
+.grip:hover, .dragging .grip { opacity: .8; }
+.dragging, .dragging * { cursor: grabbing !important; }
+.drop-at { position: fixed; z-index: 4; height: 2px; border-radius: 1px; background: #c15f3c; pointer-events: none; }
+#editor .ln.held {
+  z-index: 3; position: relative; background: var(--paper); opacity: .9; pointer-events: none;
+  box-shadow: 0 3px 10px rgba(0,0,0,.18);
+}
 
 /* Link card and divider lines */
 #editor .ln.link { position: relative; margin: 4px 0; user-select: none; }
