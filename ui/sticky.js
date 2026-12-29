@@ -64,7 +64,7 @@ function toEditor(body) {
       if (link) return linkLineHTML(ln, link.url, link.title);
       if (HR_LINE.test(ln)) return hrLineHTML(ln);
       if ((m = ln.match(/^(\s*)([-*+]) \[( |x|X)\] ?(.*)$/)))
-        return lineHTML(m[3] === " " ? "task" : "task done", m[1].length, editInline(m[4]), m[2]);
+        return lineHTML(m[3] === " " ? "task" : "task done", m[1].length, withChip(m[4], editInline), m[2]);
       if ((m = ln.match(/^(\s*)([-*+]) (.*)$/))) return lineHTML("bul", m[1].length, editInline(m[3]), m[2]);
       if ((m = ln.match(/^(#{1,3}) (.*)$/))) return lineHTML("h" + m[1].length, 0, editInline(m[2]));
       return lineHTML("", 0, editInline(ln));
@@ -288,6 +288,9 @@ function show(content) {
   document.body.classList.toggle("pinned", !!note.pinned);
   document.title = note.title;
   $("#ttl").textContent = note.title;
+  const at = parseWhen(note.reminder);
+  $("#noteRem").innerHTML = at ? reminderChip(at) : "";
+  $("#noteRem").hidden = !at;
   $("#pin").title = note.pinned ? "Unpin" : "Pin: keep on top and first on the board";
   if (content) {
     if (source) src.value = note.body;
@@ -448,6 +451,13 @@ ed.addEventListener("mousedown", (e) => {
     changed();
     return;
   }
+  const rem = e.target.closest(".rem");
+  if (rem) {
+    e.preventDefault();
+    e.stopPropagation(); // or the picker closes again
+    askReminder(currentLine(rem));
+    return;
+  }
   const card = e.target.closest(".lcard");
   if (card) {
     e.preventDefault();
@@ -529,6 +539,12 @@ function splitLine() {
   }
   next.appendChild(frag);
   next.querySelectorAll(".cb").forEach((c) => c.remove());
+  // The reminder after an item's text stays with that item, not with the new one.
+  const rem = next.querySelector(".rem");
+  if (rem && serInline(line).trim()) {
+    line.append(/\s$/.test(line.textContent) ? "" : " ", rem);
+    if (!next.textContent.trim()) next.innerHTML = "<br>";
+  }
   line.after(next);
   normalize();
   caretToLineStart(next);
@@ -838,11 +854,58 @@ $("#fmt").addEventListener("click", (e) => {
   if (!b) return;
   if (b.id === "srcBtn") return toggleSource();
   if (source) return;
-  if (b.dataset.cmd === "mark") toggleMark();
+  if ("remind" in b.dataset) askReminder(currentLine());
+  else if (b.dataset.cmd === "mark") toggleMark();
   else if (b.dataset.cmd) {
     document.execCommand(b.dataset.cmd);
     changed();
   } else if (b.dataset.kind) toggleKind(b.dataset.kind);
+});
+
+// ------------------------------------------------------------ reminders
+
+/** Picks the reminder of the checklist item on `line`, or else of the whole note. */
+function askReminder(line) {
+  const text = line && kindOf(line) === "task" ? serInline(line) : "";
+  const r = itemReminder(text);
+  const item = (r ? r.before + r.after : text).trim();
+  const box = $("#remind");
+  const form = reminderForm(
+    item ? `Remind me: ${item}` : "Remind me of this note",
+    item ? r && r.at : parseWhen(note.reminder),
+    async (at) => {
+      box.hidden = true;
+      if (item) return setItemReminder(line, text, at);
+      if (dirty) await save(false);
+      await saving;
+      await invoke("set_reminder", { id, at: at ? whenText(at) : null });
+      note.reminder = at && whenText(at);
+      show(false);
+    }
+  );
+  toggleMenu(false);
+  box.replaceChildren(form);
+  box.hidden = false;
+}
+
+function setItemReminder(line, text, at) {
+  // The editor may have been redrawn meanwhile, with a change made elsewhere.
+  if (!line.isConnected) line = [...ed.children].find((l) => kindOf(l) === "task" && serInline(l) === text);
+  if (!line) return;
+  line.innerHTML = withChip(withReminder(serInline(line), at), editInline);
+  changed();
+}
+
+$("#mRemind").addEventListener("click", () => askReminder(null));
+$("#noteRem").addEventListener("click", (e) => {
+  e.stopPropagation();
+  askReminder(null);
+});
+document.addEventListener("mousedown", (e) => {
+  if (!$("#remind").hidden && !$("#remind").contains(e.target)) $("#remind").hidden = true;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("#remind").hidden = true;
 });
 
 // ------------------------------------------------------------ title bar
