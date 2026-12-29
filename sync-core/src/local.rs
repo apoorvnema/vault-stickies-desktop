@@ -1,6 +1,7 @@
 //! The notes folder on this device. Names are paths inside it with `/`
-//! between folders (`Groceries.md`, `Project A/Plan.md`); only `.md` files
-//! outside hidden folders take part in sync.
+//! between folders. The `.md` files outside hidden folders (`Groceries.md`,
+//! `Project A/Plan.md`) and the images they show (`attachments/Photo.jpg`)
+//! take part in sync.
 //! Android's Storage Access Framework will implement this trait too.
 
 use std::fs;
@@ -29,6 +30,11 @@ pub trait LocalStore {
     /// True when the store lists and writes notes in subfolders. A store that
     /// says no syncs its top level only, and subfolders on the remote are left alone.
     fn subfolders(&self) -> bool {
+        false
+    }
+    /// True when the store lists and writes the images in [`ATTACHMENTS`]. For
+    /// one that says no, images on the remote are left alone.
+    fn images(&self) -> bool {
         false
     }
     /// Removes a note that now lives under another name (it was moved), so it
@@ -108,6 +114,29 @@ fn remove_empty_parents(dir: &Path, name: &str) {
     }
 }
 
+/// The folder in the notes folder that holds the photos and drawings of every
+/// note. Notes name them without the folder (`![[Photo.jpg]]`), as Obsidian does.
+pub const ATTACHMENTS: &str = "attachments";
+
+/// Larger images stay on the device they are on.
+pub const MAX_ATTACHMENT: u64 = 25 << 20;
+
+const IMAGE_TYPES: [&str; 9] = ["jpg", "jpeg", "png", "webp", "gif", "svg", "avif", "bmp", "heic"];
+
+/// True for an image file name, whatever the case of its extension.
+pub fn is_image_name(file: &str) -> bool {
+    let Some((stem, ext)) = file.rsplit_once('.') else { return false };
+    !stem.is_empty()
+        && !file.starts_with('.')
+        && !file.contains(['/', '\\'])
+        && IMAGE_TYPES.iter().any(|t| ext.eq_ignore_ascii_case(t))
+}
+
+/// True for an image directly in the attachments folder (`attachments/Photo.jpg`).
+pub fn is_attachment_name(name: &str) -> bool {
+    name.strip_prefix(ATTACHMENTS).and_then(|n| n.strip_prefix('/')).is_some_and(is_image_name)
+}
+
 pub struct FsStore {
     pub dir: PathBuf,
 }
@@ -116,7 +145,29 @@ impl FsStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         FsStore { dir: dir.into() }
     }
-}
+
+    /// The images in the attachments folder. An error, not an empty list, when
+    /// the folder is there but can't be read: missing files count as deleted.
+    pub fn attachments(&self) -> Result<Vec<LocalEntry>> {
+        let rd = match fs::read_dir(self.dir.join(ATTACHMENTS)) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for e in rd {
+            let e = e?;
+            let name = format!("{ATTACHMENTS}/{}", e.file_name().to_string_lossy());
+            if !is_attachment_name(&name) {
+                continue;
+            }
+            let md = e.metadata()?;
+            if md.is_file() {
+                out.push(LocalEntry { name, size: md.len(), mtime: md.modified().map(ms).unwrap_or(0) });
+            }
+        }
+        Ok(out)
+    }}
 
 fn ms(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -134,10 +185,13 @@ pub fn unique_name(dir: &Path, stem: &str) -> String {
 
 impl LocalStore for FsStore {
     fn list(&self) -> Result<Vec<LocalEntry>> {
-        Ok(note_files(&self.dir)?
-            .into_iter()
-            .map(|(name, md)| LocalEntry { name, size: md.len(), mtime: md.modified().map(ms).unwrap_or(0) })
-            .collect())
+        let mut out = self.attachments()?;
+        out.extend(
+            note_files(&self.dir)?
+                .into_iter()
+                .map(|(name, md)| LocalEntry { name, size: md.len(), mtime: md.modified().map(ms).unwrap_or(0) }),
+        );
+        Ok(out)
     }
 
     fn read(&self, name: &str) -> Result<Vec<u8>> {
@@ -166,7 +220,8 @@ impl LocalStore for FsStore {
         let tdir = self.dir.join(".trash").join(folder);
         fs::create_dir_all(&tdir)?;
         let stem = file.strip_suffix(".md").unwrap_or(file);
-        let dest = tdir.join(unique_name(&tdir, stem));
+        // An image keeps its name: a restored note looks for it by that.
+        let dest = tdir.join(if is_attachment_name(name) { file.to_string() } else { unique_name(&tdir, stem) });
         fs::rename(&src, &dest)?;
         // The file time records when it was trashed, as in the apps.
         if let Ok(f) = fs::File::options().write(true).open(&dest) {
@@ -178,6 +233,10 @@ impl LocalStore for FsStore {
 
     fn subfolders(&self) -> bool {
         !is_vault_root(&self.dir)
+    }
+
+    fn images(&self) -> bool {
+        true
     }
 
     fn remove(&self, name: &str) -> Result<()> {
@@ -193,5 +252,35 @@ impl LocalStore for FsStore {
     fn stat(&self, name: &str) -> Option<LocalEntry> {
         let md = fs::metadata(self.dir.join(name)).ok()?;
         md.is_file().then(|| LocalEntry { name: name.to_string(), size: md.len(), mtime: md.modified().map(ms).unwrap_or(0) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn which_names_sync() {
+        for n in ["attachments/Photo 1.jpg", "attachments/a.b.PNG", "attachments/Drawing.svg"] {
+            assert!(is_attachment_name(n) && !is_synced_name(n), "{n}");
+        }
+        for n in ["Photo.jpg", "attachments/x.exe", "attachments/.x.jpg", "attachments/sub/x.jpg", "attachments/a\\b.jpg", "attachments/.jpg", "attachments/jpg", "attachmentsx/a.jpg", "other/a.jpg"] {
+            assert!(!is_attachment_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn attachments_are_listed_written_and_trashed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = FsStore::new(tmp.path());
+        assert!(s.list().unwrap().is_empty());
+        s.write("attachments/P.jpg", b"img").unwrap();
+        s.write("N.md", b"n").unwrap();
+        let mut names: Vec<_> = s.list().unwrap().into_iter().map(|e| e.name).collect();
+        names.sort();
+        assert_eq!(names, ["N.md", "attachments/P.jpg"]);
+        s.trash("attachments/P.jpg").unwrap();
+        assert_eq!(fs::read(tmp.path().join(".trash/attachments/P.jpg")).unwrap(), b"img");
+        assert_eq!(s.list().unwrap().len(), 1);
     }
 }

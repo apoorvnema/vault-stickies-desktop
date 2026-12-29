@@ -593,8 +593,9 @@ pub fn summary(r: &SyncReport) -> Option<String> {
     if !r.conflicts.is_empty() {
         parts.push(format!("Kept both versions of a note edited in two places: {}", r.conflicts.join(", ")));
     }
-    if !r.trashed_local.is_empty() {
-        parts.push(format!("Moved to Trash (deleted on another device): {}", r.trashed_local.join(", ")));
+    let trashed = r.trashed_notes();
+    if !trashed.is_empty() {
+        parts.push(format!("Moved to Trash (deleted on another device): {}", trashed.join(", ")));
     }
     if parts.is_empty() { None } else { Some(parts.join(". ")) }
 }
