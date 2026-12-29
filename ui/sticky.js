@@ -13,6 +13,9 @@ let source = false; // raw Markdown mode
 let saving = Promise.resolve();
 let pending = 0; // saves not finished yet
 let saves = 0; // saves started
+let journal = null; // for a journal's sticky: its id, the folder with a slash at the end
+let day = ""; // the journal's day shown
+let dates = new Set(); // the days with a page
 
 $("#add").innerHTML = ICON.plus;
 $("#pin").innerHTML = ICON.pin;
@@ -276,6 +279,15 @@ function changed() {
 async function load() {
   id = await invoke("my_note");
   if (!id) return;
+  if (id.endsWith("/")) {
+    journal = id;
+    $("#days").hidden = false;
+    $("#mDelTxt").textContent = "Delete this day";
+    const info = await invoke("journal_info", { id: journal });
+    await showDay(info.start || today(), info);
+    if (!note.body.trim()) ed.focus();
+    return;
+  }
   note = await invoke("get_note", { id });
   if (!note) return win.close();
   base = { body: note.body, color: note.color };
@@ -286,8 +298,9 @@ async function load() {
 function show(content) {
   document.body.dataset.c = note.color;
   document.body.classList.toggle("pinned", !!note.pinned);
-  document.title = note.title;
-  $("#ttl").textContent = note.title;
+  const title = journal ? `Journal · ${dayLabel(day)}` : note.title;
+  document.title = title;
+  $("#ttl").textContent = title;
   $("#pin").title = note.pinned ? "Unpin" : "Pin: keep on top and first on the board";
   if (content) {
     if (source) src.value = note.body;
@@ -311,6 +324,11 @@ function onPreview(card, p) {
 function save(finalize = false) {
   dirty = false;
   const body = serialize();
+  if (note.missing && !body.trim()) return saving; // a day without text leaves no file
+  if (note.missing) {
+    note.missing = false;
+    dates.add(day);
+  }
   const color = note.color;
   note.body = body;
   pending++;
@@ -384,6 +402,141 @@ function keepCaret(redraw) {
 }
 const saveSoon = debounce(() => dirty && save(false), 600);
 
+// ------------------------------------------------------------ a journal's days
+
+/** The day's page, or an empty one that isn't in a file yet. */
+async function pageOf(key, info) {
+  const n = await invoke("get_note", { id: `${journal}${key}.md` });
+  return n || { title: "", body: "", color: info.color, pinned: info.pinned, missing: true };
+}
+
+/** Saves the day shown; one left empty isn't kept. */
+async function leaveDay() {
+  if (dirty) await save(false);
+  await saving;
+  if (note && !note.missing && !serialize().trim()) {
+    await invoke("delete_note", { id, discard: true });
+    dates.delete(day);
+  }
+}
+
+async function showDay(key, info) {
+  info = info || (await invoke("journal_info", { id: journal }));
+  dates = new Set(info.dates);
+  const n = await pageOf(key, info);
+  day = key;
+  id = `${journal}${key}.md`;
+  note = n;
+  base = { body: n.body, color: n.color };
+  dirty = false;
+  $("#dPick").textContent = dayLabel(key);
+  $("#dToday").hidden = key === today();
+  show(true);
+}
+
+let turning = false; // one page turn at a time
+async function goToDay(key) {
+  if (!journal || turning || key === day) return;
+  turning = true;
+  ed.contentEditable = "false"; // nothing typed now may land on the other page
+  src.readOnly = true;
+  closeCal();
+  closeSlash();
+  try {
+    await leaveDay();
+    if (!dirty) await showDay(key); // dirty: the save failed, so the text stays here
+  } finally {
+    ed.contentEditable = "true";
+    src.readOnly = false;
+    turning = false;
+  }
+  if (source) return src.focus();
+  ed.focus();
+  // At the end of the text: focus alone leaves the caret outside any line here.
+  const last = ed.lastElementChild;
+  if (last.textContent) placeCaret(last, last.childNodes.length);
+  else caretToLineStart(last);
+}
+
+$("#dPrev").innerHTML = ICON.prev;
+$("#dNext").innerHTML = ICON.next;
+$("#dPrev").addEventListener("click", () => goToDay(addDays(day, -1)));
+$("#dNext").addEventListener("click", () => goToDay(addDays(day, 1)));
+$("#dToday").addEventListener("click", () => goToDay(today()));
+$("#dPick").addEventListener("click", (e) => {
+  e.stopPropagation();
+  if ($("#cal").hidden) drawCal(day.slice(0, 7));
+  else closeCal();
+});
+$("#cal").addEventListener("click", (e) => e.stopPropagation());
+document.addEventListener("click", closeCal);
+document.addEventListener("keydown", (e) => {
+  if (!journal) return;
+  if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    e.preventDefault();
+    goToDay(addDays(day, e.key === "ArrowLeft" ? -1 : 1));
+  } else if (e.key === "Escape") closeCal();
+});
+
+function closeCal() {
+  $("#cal").hidden = true;
+}
+
+/** A month (`2026-12`), with a dot on the days that have a page. */
+function drawCal(month) {
+  const cal = $("#cal");
+  const first = dayDate(`${month}-01`);
+  const start = (first.getDay() + 6) % 7; // weeks start on Monday
+  const count = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const turn = (n) => {
+    const d = new Date(first.getFullYear(), first.getMonth() + n, 1, 12);
+    return () => drawCal(dayKey(d).slice(0, 7));
+  };
+  const button = (cls, html, title, onclick) =>
+    Object.assign(document.createElement("button"), { className: cls, innerHTML: html, title, onclick });
+  const head = document.createElement("div");
+  head.className = "chead";
+  const name = document.createElement("span");
+  name.textContent = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  head.append(button("db", ICON.prev, "Previous month", turn(-1)), name, button("db", ICON.next, "Next month", turn(1)));
+  const grid = document.createElement("div");
+  grid.className = "cgrid";
+  for (let i = 0; i < 7; i++) {
+    const s = document.createElement("span");
+    s.textContent = new Date(2024, 0, 1 + i, 12).toLocaleDateString(undefined, { weekday: "narrow" }); // 1 Jan 2024 was a Monday
+    grid.append(s);
+  }
+  for (let d = 1; d <= count; d++) {
+    const key = `${month}-${String(d).padStart(2, "0")}`;
+    const cls = [dates.has(key) && "has", key === today() && "now", key === day && "on"].filter(Boolean).join(" ");
+    const b = button(cls, String(d), dayLabel(key), () => goToDay(key));
+    if (d === 1) b.style.gridColumnStart = start + 1;
+    grid.append(b);
+  }
+  cal.replaceChildren(head, grid);
+  cal.hidden = false;
+}
+
+listen("show-day", (e) => goToDay(e.payload));
+
+// Left open on today, the journal turns to the new day after midnight.
+let lastToday = today();
+function newDay() {
+  const now = today();
+  if (now === lastToday) return;
+  const wasToday = day === lastToday;
+  lastToday = now;
+  if (!journal) return;
+  if (wasToday && !dirty) goToDay(now);
+  else {
+    $("#dPick").textContent = dayLabel(day);
+    $("#dToday").hidden = day === now;
+    show(false);
+  }
+}
+setInterval(newDay, 30000);
+window.addEventListener("focus", newDay);
+
 // ------------------------------------------------------------ editing
 
 let composing = false; // an input method is in the middle of a word
@@ -396,7 +549,7 @@ for (const el of [ed, src]) {
       if (document.activeElement === ed || document.activeElement === src) return;
       document.body.classList.remove("editing");
       closeSlash();
-      const needsName = id && id.startsWith("Sticky 20") && serialize().trim();
+      const needsName = id && id.split("/").pop().startsWith("Sticky 20") && serialize().trim();
       if (dirty || needsName) save(true);
     }, 150);
   });
@@ -874,14 +1027,24 @@ $("#min").addEventListener("click", () => toggleCollapse());
 $("#pin").addEventListener("click", async () => {
   if (dirty) await save(false);
   await saving;
+  if (journal && !dates.size) return; // nothing to pin yet
   note.pinned = !note.pinned;
   show(false);
-  await invoke("set_pinned", { id, pinned: note.pinned });
+  // A journal is pinned as a whole, whatever day is shown.
+  await invoke("set_pinned", { id: journal || id, pinned: note.pinned });
 });
 
-$("#add").addEventListener("click", () => invoke("new_sticky", { color: note ? note.color : "yellow" }));
+$("#add").addEventListener("click", () => invoke("new_sticky", { color: note ? note.color : "yellow", folder: projectOf(journal || id) }));
+
+/** The project a note or journal is in; empty when in none. */
+const projectOf = (x) => (x || "").replace(/\/$/, "").split("/").slice(0, -1).join("/");
 
 async function closeSticky() {
+  if (journal) {
+    await leaveDay();
+    if (!dirty) win.close();
+    return;
+  }
   if (dirty) await save(true);
   await saving;
   if (note && !serialize().trim()) {
@@ -923,6 +1086,10 @@ $("#mDel").addEventListener("click", async () => {
   toggleMenu(false);
   if (dirty) await save(false);
   await saving;
+  if (journal) {
+    if (!note.missing) await invoke("delete_note", { id }); // this day only
+    return showDay(day);
+  }
   await invoke("delete_note", { id }); // goes to Trash; restore it from the notes list
 });
 
@@ -950,6 +1117,7 @@ const reload = debounce(async () => {
   if (!id || dirty) return;
   await saving;
   const before = saves;
+  if (journal) return reloadDay(before);
   let n = await invoke("get_note", { id });
   if (!n) {
     const nid = await invoke("my_note"); // renamed?
@@ -962,6 +1130,18 @@ const reload = debounce(async () => {
   if (!n) return document.activeElement === ed || document.activeElement === src ? undefined : win.close();
   adopt(n);
 }, 300);
+async function reloadDay(before) {
+  if (turning) return;
+  journal = (await invoke("my_note")) || journal; // its project may have been renamed
+  const at = day;
+  const info = await invoke("journal_info", { id: journal });
+  const n = await pageOf(at, info);
+  if (dirty || saves !== before || turning || day !== at) return;
+  id = `${journal}${day}.md`;
+  dates = new Set(info.dates);
+  if (n.missing && note.missing) return;
+  adopt({ missing: false, ...n });
+}
 listen("notes-changed", reload);
 window.addEventListener("focus", reload);
 

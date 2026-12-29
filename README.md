@@ -60,6 +60,17 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 - Link-only lines show as preview cards (title, description, image).
 - Trash: deleted notes can be restored. After 30 days they move to the system's own trash (the Recycle Bin on Windows).
 
+**Projects**: group notes by project with the row above the board. Each project is an ordinary folder inside your notes folder, so the notes sync and show up in Obsidian the same way.
+- **New project** makes one. Pick a project to see only its notes; new notes then go into it.
+- Move a note with the folder button on its card, or drag the card onto a project.
+- The project's **⋯** menu renames it, deletes it (its notes go to Trash) or adds a journal.
+- Folders you already have inside the notes folder show up as projects too. The exceptions are `attachments`, hidden folders, and a notes folder that is itself a whole Obsidian vault: there, subfolders are left alone.
+
+**Daily journal**: one sticky with a page for every day.
+- Add one from a project's **⋯** menu, or for all notes. Turn pages with the arrows or Alt+Left and Alt+Right, or pick a day in the calendar, where days with a page have a dot.
+- Each page is a file named after its day, such as `Project A/Journal/2026-12-29.md`. A page is only made once you type something.
+- To use Obsidian's Daily notes with it, set that plugin's folder to the same `Journal` folder.
+
 **Desktop stickies** (like Microsoft Sticky Notes)
 - Borderless windows that stay on top of other windows. Drag them by the top bar.
 - Top bar buttons: **+** new note, pin, **–** roll up to the title bar (double-clicking the bar does the same), **⋯** colors and menu, **×** close.
@@ -81,6 +92,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   | Ctrl+L | Checklist |
   | Ctrl+N | New note |
   | Ctrl+W | Close sticky |
+  | Alt+Left, Alt+Right | Previous or next journal day |
 
 **Sync** (with or without Obsidian): the Sync button in the top bar shows when the last sync finished ("Synced 2 min ago"). Click it, or the tray's **Sync now**, to sync right away.
 - **Built-in sync** (Settings → Sync): WebDAV (Nextcloud, Koofr, Synology…) or S3-compatible storage (AWS, Cloudflare R2, MinIO…). No Obsidian needed.
@@ -96,7 +108,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   - **Network:** the app listens on port 47321 (or another free port) and announces itself on the network (mDNS), so the phone finds it again when its address changes. Windows may ask once to allow Vault Stickies on private networks.
 - **Through Obsidian** (when built-in sync is off): needs the [bridge plugin](https://github.com/apoorvnema/vault-stickies-obsidian) and Remotely Save or Remotely Sync. The button starts a sync in Obsidian. It stays hidden when neither kind of sync is set up.
 
-**Links**: `vaultstickies://board`, `vaultstickies://new`, `vaultstickies://show` and `vaultstickies://open?note=<file name>` open the app from Obsidian or anywhere else.
+**Links**: `vaultstickies://board`, `vaultstickies://new`, `vaultstickies://show` and `vaultstickies://open?note=<file name>` (with the project in front for a note in one: `Project A/Note.md`) open the app from Obsidian or anywhere else.
 
 **Tray icon**: open the board, create a new sticky, show or hide stickies, sync now, quit.
 Settings let you choose the notes folder, choose whether stickies stay on top, and start the app when you sign in.

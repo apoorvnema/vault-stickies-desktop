@@ -21,12 +21,17 @@ use std::{
 use regex::Regex;
 
 mod cloud;
+mod folders;
 #[cfg(target_os = "linux")]
 mod linux_theme;
 #[cfg(target_os = "macos")]
 mod mac_panel;
 mod phones;
-use vault_stickies_sync::{merge::merge_body, turns};
+use vault_stickies_sync::{
+    local::{is_synced_name, is_vault_root, note_files},
+    merge::merge_body,
+    turns,
+};
 
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -103,8 +108,10 @@ fn default_folder() -> String {
 struct AppState {
     settings: Mutex<Settings>,
     cfg_path: PathBuf,
-    /// Window label -> note file name.
+    /// Window label -> note id (its path in the notes folder), or a journal's id.
     labels: Mutex<HashMap<String, String>>,
+    /// Journal id -> the day its sticky should show first.
+    start_days: Mutex<HashMap<String, String>>,
     /// Labels of stickies rolled up to their title bar.
     collapsed: Mutex<HashSet<String>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -148,6 +155,40 @@ impl AppState {
         self.labels.lock().unwrap().values().cloned().collect()
     }
 
+    /// A note was moved or renamed, or a folder (both ending with `/`):
+    /// its sticky, place on the screen and place on the board stay with it.
+    fn renamed(&self, old: &str, new: &str) {
+        let to = |id: &str| -> Option<String> {
+            if id == old {
+                return Some(new.to_string());
+            }
+            id.strip_prefix(old).filter(|_| old.ends_with('/')).map(|rest| format!("{new}{rest}"))
+        };
+        for v in self.labels.lock().unwrap().values_mut() {
+            if let Some(n) = to(v) {
+                *v = n;
+            }
+        }
+        let mut guard = self.settings.lock().unwrap();
+        let s = &mut *guard;
+        for o in s.open.iter_mut().chain(s.order.iter_mut()) {
+            if let Some(n) = to(o) {
+                *o = n;
+            }
+        }
+        s.geoms = std::mem::take(&mut s.geoms).into_iter().map(|(k, g)| (to(&k).unwrap_or(k), g)).collect();
+    }
+
+    /// Where a sticky's note is now: the board may have moved it, or renamed
+    /// its folder, since the sticky last looked.
+    fn current_id(&self, label: &str, id: String) -> String {
+        match self.labels.lock().unwrap().get(label) {
+            Some(j) if j.ends_with('/') => format!("{j}{}", folders::file_of(&id)),
+            Some(now) => now.clone(),
+            None => id,
+        }
+    }
+
     fn label_for(&self, id: &str) -> Option<String> {
         self.labels
             .lock()
@@ -163,6 +204,8 @@ impl AppState {
 #[derive(Serialize, Clone)]
 struct Note {
     id: String,
+    /// The project it is in; empty at the top.
+    folder: String,
     title: String,
     body: String,
     color: String,
@@ -170,6 +213,18 @@ struct Note {
     modified: u64,
     open: bool,
     pinned: bool,
+    /// A journal's days, newest first. The journal's own text, color and pin
+    /// are those of its latest day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pages: Option<Vec<Page>>,
+}
+
+/// One day of a journal.
+#[derive(Serialize, Clone)]
+struct Page {
+    date: String,
+    body: String,
+    color: String,
 }
 
 struct Parsed {
@@ -256,6 +311,9 @@ fn is_pinned(fm: &[String]) -> bool {
 }
 
 fn note_pinned(dir: &PathBuf, id: &str) -> bool {
+    if id.ends_with('/') {
+        return folders::latest_page(dir, id).is_some_and(|p| note_pinned(dir, &p));
+    }
     fs::read_to_string(dir.join(id))
         .map(|t| is_pinned(&parse(&t).fm))
         .unwrap_or(false)
@@ -317,8 +375,10 @@ fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
         .unwrap_or_else(|| "yellow".into());
     Some(Note {
         id: id.to_string(),
+        folder: folders::folder_of(id).to_string(),
+        pages: None,
         pinned: is_pinned(&p.fm),
-        title: title_of(&p.body, id),
+        title: title_of(&p.body, folders::file_of(id)),
         updated: fm_get(&p.fm, "updated").unwrap_or_default(),
         body: p.body,
         color,
@@ -350,7 +410,10 @@ fn unique_name(dir: &PathBuf, base: &str) -> String {
     name
 }
 
-fn new_note_file(dir: &PathBuf, color: &str, body: &str) -> Result<String, String> {
+fn new_note_file(dir: &PathBuf, folder: &str, color: &str, body: &str) -> Result<String, String> {
+    if !folder.is_empty() {
+        folders::check(dir, folder)?;
+    }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let title = safe_name(&title_of(body, ""));
     let base = if title.is_empty() {
@@ -358,7 +421,7 @@ fn new_note_file(dir: &PathBuf, color: &str, body: &str) -> Result<String, Strin
     } else {
         title
     };
-    let id = unique_name(dir, &base);
+    let id = folders::join(folder, &unique_name(&dir.join(folder), &base));
     let c = if valid_color(color) { color } else { "yellow" };
     let ts = now();
     let p = Parsed {
@@ -388,6 +451,22 @@ fn show_main(app: &AppHandle) {
 
 fn open_sticky_window(app: &AppHandle, id: &str) -> Result<(), String> {
     let st = app.state::<AppState>();
+    // A journal has one sticky for all its days.
+    let page = folders::page_of(id);
+    let id = match &page {
+        Some((journal, date)) => {
+            match st.label_for(journal) {
+                Some(label) => {
+                    let _ = app.emit_to(label.as_str(), "show-day", date);
+                }
+                None => {
+                    st.start_days.lock().unwrap().insert(journal.clone(), date.to_string());
+                }
+            }
+            journal.as_str()
+        }
+        None => id,
+    };
     if let Some(label) = st.label_for(id) {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.show();
@@ -404,7 +483,7 @@ fn open_sticky_window(app: &AppHandle, id: &str) -> Result<(), String> {
     };
     let on_top = on_top || note_pinned(&st.folder(), id);
     let mut b = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("sticky.html".into()))
-        .title(id.trim_end_matches(".md"))
+        .title(folders::file_of(id.trim_end_matches('/')).trim_end_matches(".md"))
         .decorations(false)
         .always_on_top(on_top)
         .skip_taskbar(true)
@@ -520,19 +599,19 @@ fn parse_launch(args: &[String]) -> Option<Launch> {
     None
 }
 
-/// Accepts a note file name or a full path; it must live in the notes folder.
+/// Accepts a note's path in the notes folder (`Note.md`, `Project/Note.md`) or
+/// a full path to a note in there.
 fn note_id_from(folder: &Path, v: &str) -> Option<String> {
     let p = PathBuf::from(v);
-    let name = p.file_name()?.to_string_lossy().into_owned();
-    if p.components().count() > 1 {
-        let parent = p.parent()?;
-        let same = fs::canonicalize(parent).ok()? == fs::canonicalize(folder).ok()?;
-        if !same {
-            return None;
-        }
-    }
-    let name = if name.ends_with(".md") { name } else { format!("{name}.md") };
-    folder.join(&name).is_file().then_some(name)
+    let rel = if p.is_absolute() {
+        let parent = fs::canonicalize(p.parent()?).ok()?;
+        let inside = parent.strip_prefix(fs::canonicalize(folder).ok()?).ok()?.join(p.file_name()?);
+        inside.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+    } else {
+        v.replace('\\', "/")
+    };
+    let rel = if rel.ends_with(".md") { rel } else { format!("{rel}.md") };
+    (is_synced_name(&rel) && folder.join(&rel).is_file()).then_some(rel)
 }
 
 fn run_launch(app: &AppHandle, l: Launch) {
@@ -544,7 +623,7 @@ fn run_launch(app: &AppHandle, l: Launch) {
             Launch::ShowStickies => set_stickies_visible(&app, true),
             Launch::New => {
                 let dir = app.state::<AppState>().folder();
-                if let Ok(id) = new_note_file(&dir, "yellow", "") {
+                if let Ok(id) = new_note_file(&dir, "", "yellow", "") {
                     let _ = open_sticky_window(&app, &id);
                 }
             }
@@ -584,9 +663,17 @@ fn start_watcher(app: &AppHandle) {
     let st = app.state::<AppState>();
     let dir = st.folder();
     let handle = app.clone();
+    let root = dir.clone();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res {
             if ev.kind.is_access() {
+                return;
+            }
+            // The trash and other hidden folders.
+            let hidden = |p: &Path| {
+                p.strip_prefix(&root).ok().and_then(|r| r.parent()).is_some_and(|d| d.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')))
+            };
+            if !ev.paths.is_empty() && ev.paths.iter().all(|p| hidden(p)) {
                 return;
             }
             // The bridge plugin's and our own small files: not notes.
@@ -609,32 +696,139 @@ fn start_watcher(app: &AppHandle) {
         }
     });
     if let Ok(mut w) = watcher {
-        let _ = w.watch(&dir, RecursiveMode::NonRecursive);
+        let _ = w.watch(&dir, if is_vault_root(&dir) { RecursiveMode::NonRecursive } else { RecursiveMode::Recursive });
         *st.watcher.lock().unwrap() = Some(w);
     }
 }
 
 // ---------------------------------------------------------------- commands
 
+/// Replaces the journals' pages in `notes` with one entry per journal.
+fn gather_journals(dir: &Path, notes: &mut Vec<Note>, open: &[String]) {
+    let mut pages: HashMap<String, Vec<(String, Note)>> = HashMap::new();
+    notes.retain(|n| match folders::page_of(&n.id) {
+        Some((journal, date)) => {
+            pages.entry(journal).or_default().push((date.to_string(), n.clone()));
+            false
+        }
+        None => true,
+    });
+    for f in folders::list(dir).into_iter().filter(|f| f.journal) {
+        let id = f.path + "/";
+        let mut days = pages.remove(&id).unwrap_or_default();
+        days.sort_by(|a, b| b.0.cmp(&a.0));
+        let latest = days.first().map(|(_, n)| n.clone());
+        notes.push(Note {
+            folder: folders::folder_of(&id).to_string(),
+            title: folders::JOURNAL.into(),
+            body: latest.as_ref().map(|n| n.body.clone()).unwrap_or_default(),
+            color: latest.as_ref().map(|n| n.color.clone()).unwrap_or_else(|| "yellow".into()),
+            updated: latest.as_ref().map(|n| n.updated.clone()).unwrap_or_default(),
+            // An empty journal was just made: first on the board.
+            modified: days.iter().map(|(_, n)| n.modified).max().unwrap_or(u64::MAX >> 11),
+            open: open.contains(&id),
+            pinned: latest.is_some_and(|n| n.pinned),
+            pages: Some(days.into_iter().map(|(date, n)| Page { date, body: n.body, color: n.color }).collect()),
+            id,
+        });
+    }
+}
+
+// Reads files: runs off the main thread so the window stays responsive.
+#[tauri::command(async)]
+fn list_folders(st: tauri::State<AppState>) -> Option<Vec<folders::Folder>> {
+    let dir = st.folder();
+    (!is_vault_root(&dir)).then(|| folders::list(&dir))
+}
+
+#[tauri::command]
+fn create_folder(app: AppHandle, st: tauri::State<AppState>, name: String) -> Result<String, String> {
+    let path = folders::create(&st.folder(), &name)?;
+    let _ = app.emit("notes-changed", ());
+    Ok(path)
+}
+
+#[tauri::command]
+fn rename_folder(app: AppHandle, st: tauri::State<AppState>, path: String, name: String) -> Result<String, String> {
+    let to = folders::rename(&st.folder(), &path, &name)?;
+    st.renamed(&format!("{path}/"), &format!("{to}/"));
+    st.persist();
+    let _ = app.emit("notes-changed", ());
+    Ok(to)
+}
+
+/// Deletes a project or a journal. Its notes go to the trash, and their names
+/// there are returned (for Undo). Other files in it stay where they are.
+#[tauri::command]
+fn delete_folder(app: AppHandle, st: tauri::State<AppState>, path: String) -> Result<Vec<String>, String> {
+    let dir = st.folder();
+    folders::check(&dir, &path)?;
+    let prefix = format!("{path}/");
+    let mut trashed = Vec::new();
+    for (name, _) in note_files(&dir).map_err(|e| e.to_string())? {
+        if name.starts_with(&prefix) {
+            trashed.extend(trash_note(&app, &st, &name, false)?);
+        }
+    }
+    let inside: Vec<String> = st.open_ids().into_iter().filter(|id| id.starts_with(&prefix)).collect();
+    for id in inside {
+        close_sticky_for(&app, &id);
+    }
+    folders::remove_empty(&dir, &path);
+    let _ = app.emit("notes-changed", ());
+    Ok(trashed)
+}
+
+/// Moves a note to another project (empty: out of any). Returns its new id.
+#[tauri::command]
+fn move_note(app: AppHandle, st: tauri::State<AppState>, id: String, folder: String) -> Result<String, String> {
+    let to = folders::move_note(&st.folder(), &id, &folder)?;
+    st.renamed(&id, &to);
+    st.persist();
+    let _ = app.emit("notes-changed", ());
+    Ok(to)
+}
+
+#[tauri::command]
+fn create_journal(app: AppHandle, st: tauri::State<AppState>, folder: String) -> Result<String, String> {
+    let id = folders::create_journal(&st.folder(), &folder)?;
+    let _ = app.emit("notes-changed", ());
+    Ok(id)
+}
+
+#[derive(Serialize)]
+struct JournalInfo {
+    dates: Vec<String>,
+    color: String,
+    pinned: bool,
+    /// The day to show first, when the sticky was opened for one.
+    start: Option<String>,
+}
+
+/// What a journal's sticky needs besides the day's page.
+#[tauri::command(async)]
+fn journal_info(st: tauri::State<AppState>, id: String) -> JournalInfo {
+    let dir = st.folder();
+    let latest = folders::latest_page(&dir, &id).and_then(|p| read_note(&dir, &p, &[]));
+    JournalInfo {
+        dates: folders::journal_dates(&dir, &id),
+        color: latest.as_ref().map(|n| n.color.clone()).unwrap_or_else(|| "yellow".into()),
+        pinned: latest.is_some_and(|n| n.pinned),
+        start: st.start_days.lock().unwrap().remove(&id),
+    }
+}
+
 // Reads files: runs off the main thread so the window stays responsive.
 #[tauri::command(async)]
 fn list_notes(st: tauri::State<AppState>) -> Vec<Note> {
     let dir = st.folder();
     let open = st.open_ids();
-    let mut notes: Vec<Note> = fs::read_dir(&dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if name.ends_with(".md") && !name.starts_with('.') {
-                        read_note(&dir, &name, &open)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut notes: Vec<Note> = note_files(&dir)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(name, _)| read_note(&dir, name, &open))
+        .collect();
+    gather_journals(&dir, &mut notes, &open);
     // Manually ordered notes keep their place; notes not yet ordered (new ones)
     // come first, newest first, like Keep.
     let order = st.settings.lock().unwrap().order.clone();
@@ -656,7 +850,10 @@ fn set_order(st: tauri::State<AppState>, ids: Vec<String>) {
 
 #[tauri::command]
 fn set_pinned(app: AppHandle, st: tauri::State<AppState>, id: String, pinned: bool) -> Result<(), String> {
-    let path = st.folder().join(&id);
+    let dir = st.folder();
+    // A journal's pin is its latest page's.
+    let id = if id.ends_with('/') { folders::latest_page(&dir, &id).ok_or("Write something in the journal first.")? } else { id };
+    let path = dir.join(&id);
     let mut p = parse(&fs::read_to_string(&path).map_err(|e| e.to_string())?);
     if pinned {
         fm_set(&mut p.fm, "pinned", "true");
@@ -747,8 +944,8 @@ fn my_note(window: WebviewWindow, st: tauri::State<AppState>) -> Option<String> 
 }
 
 #[tauri::command]
-fn create_note(st: tauri::State<AppState>, color: String, body: Option<String>) -> Result<String, String> {
-    new_note_file(&st.folder(), &color, &body.unwrap_or_default())
+fn create_note(st: tauri::State<AppState>, color: String, body: Option<String>, folder: Option<String>) -> Result<String, String> {
+    new_note_file(&st.folder(), &folder.unwrap_or_default(), &color, &body.unwrap_or_default())
 }
 
 /// What an editor's text started from: the note as it was when it was loaded
@@ -807,7 +1004,9 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
                 Some(merged) => text = merged.trim_end().to_string(),
                 None => {
                     let when = chrono::Local::now().format("%Y-%m-%d %H-%M");
-                    let name = unique_name(dir, &format!("{} (conflict {when})", stem(id)));
+                    let folder = folders::folder_of(id);
+                    let copy_stem = format!("{} (conflict {when})", stem(folders::file_of(id)));
+                    let name = folders::join(folder, &unique_name(&dir.join(folder), &copy_stem));
                     fs::write(dir.join(&name), compose(&p)).map_err(|e| e.to_string())?;
                     copy = Some(name);
                 }
@@ -829,6 +1028,13 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
     if fm_get(&p.fm, "tags").is_none() {
         fm_set(&mut p.fm, "tags", "[sticky]");
     }
+    if let (false, Some((journal, _))) = (exists, folders::page_of(id)) {
+        // A journal that is pinned stays pinned on a new day.
+        if note_pinned(dir, &journal) {
+            fm_set(&mut p.fm, "pinned", "true");
+        }
+        fs::create_dir_all(dir.join(&journal)).map_err(|e| e.to_string())?;
+    }
     fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
     Ok((Saved { id: id.to_string(), body: p.body, color: c, copy }, changed))
 }
@@ -839,6 +1045,7 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
 #[tauri::command]
 fn save_note(
     app: AppHandle,
+    window: WebviewWindow,
     st: tauri::State<AppState>,
     id: String,
     body: String,
@@ -847,43 +1054,23 @@ fn save_note(
     finalize: Option<bool>,
 ) -> Result<Saved, String> {
     let dir = st.folder();
+    let id = st.current_id(window.label(), id);
     let path = dir.join(&id);
     let (mut saved, changed) = write_note(&dir, &id, &body, color.as_deref(), base.as_ref())?;
     if changed {
         // Edited notes jump back to the top of the board, like Keep.
-        st.settings.lock().unwrap().order.retain(|o| o != &id);
+        let on_board = folders::page_of(&id).map(|(journal, _)| journal).unwrap_or_else(|| id.clone());
+        st.settings.lock().unwrap().order.retain(|o| o != &on_board);
         st.persist();
     }
 
-    if finalize.unwrap_or(false) && id.starts_with(PLACEHOLDER) {
+    if finalize.unwrap_or(false) && folders::file_of(&id).starts_with(PLACEHOLDER) {
         let t = safe_name(&title_of(&saved.body, ""));
         if !t.is_empty() {
-            let nid = unique_name(&dir, &t);
+            let folder = folders::folder_of(&id);
+            let nid = folders::join(folder, &unique_name(&dir.join(folder), &t));
             if fs::rename(&path, dir.join(&nid)).is_ok() {
-                {
-                    let mut labels = st.labels.lock().unwrap();
-                    for v in labels.values_mut() {
-                        if *v == id {
-                            *v = nid.clone();
-                        }
-                    }
-                }
-                {
-                    let mut s = st.settings.lock().unwrap();
-                    for o in s.open.iter_mut() {
-                        if *o == id {
-                            *o = nid.clone();
-                        }
-                    }
-                    if let Some(g) = s.geoms.remove(&id) {
-                        s.geoms.insert(nid.clone(), g);
-                    }
-                    for o in s.order.iter_mut() {
-                        if *o == id {
-                            *o = nid.clone();
-                        }
-                    }
-                }
+                st.renamed(&id, &nid);
                 st.persist();
                 let _ = app.emit("stickies-changed", ());
                 saved.id = nid;
@@ -909,27 +1096,34 @@ fn stem(id: &str) -> &str {
 /// removes it) and closes its sticky.
 #[tauri::command]
 fn delete_note(app: AppHandle, st: tauri::State<AppState>, id: String, discard: Option<bool>) -> Result<Option<String>, String> {
-    let path = st.folder().join(&id);
-    close_sticky_for(&app, &id);
+    trash_note(&app, &st, &id, discard.unwrap_or(false))
+}
+
+fn trash_note(app: &AppHandle, st: &AppState, id: &str, discard: bool) -> Result<Option<String>, String> {
+    let path = st.folder().join(id);
+    close_sticky_for(app, id);
     {
         let mut s = st.settings.lock().unwrap();
-        s.geoms.remove(&id);
-        s.open.retain(|o| o != &id);
-        s.order.retain(|o| o != &id);
+        s.geoms.remove(id);
+        s.open.retain(|o| o != id);
+        s.order.retain(|o| o != id);
     }
     st.persist();
     if !path.exists() {
         return Ok(None);
     }
     let empty = fs::read_to_string(&path).map(|t| parse(&t).body.trim().is_empty()).unwrap_or(false);
-    if discard.unwrap_or(false) && empty {
+    if discard && empty {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
         return Ok(None);
     }
-    let tdir = trash_dir(&st);
+    // The trash keeps the note's folder, so Restore can put it back there.
+    let folder = folders::folder_of(id);
+    let tdir = trash_dir(st).join(folder);
     fs::create_dir_all(&tdir).map_err(|e| e.to_string())?;
-    let name = unique_name(&tdir, stem(&id));
-    let dest = tdir.join(&name);
+    let file = unique_name(&tdir, stem(folders::file_of(id)));
+    let dest = tdir.join(&file);
+    let name = folders::join(folder, &file);
     fs::rename(&path, &dest).map_err(|e| e.to_string())?;
     // The file time records when it was trashed.
     if let Ok(f) = fs::File::options().write(true).open(&dest) {
@@ -942,16 +1136,8 @@ fn delete_note(app: AppHandle, st: tauri::State<AppState>, id: String, discard: 
 #[tauri::command(async)]
 fn list_trash(st: tauri::State<AppState>) -> Vec<Note> {
     let dir = trash_dir(&st);
-    let mut v: Vec<Note> = fs::read_dir(&dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    if n.ends_with(".md") { read_note(&dir, &n, &[]) } else { None }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut v: Vec<Note> =
+        note_files(&dir).unwrap_or_default().iter().filter_map(|(name, _)| read_note(&dir, name, &[])).collect();
     v.sort_by(|a, b| b.modified.cmp(&a.modified));
     v
 }
@@ -959,44 +1145,54 @@ fn list_trash(st: tauri::State<AppState>) -> Vec<Note> {
 #[tauri::command]
 fn restore_note(st: tauri::State<AppState>, id: String) -> Result<String, String> {
     let dir = st.folder();
-    let nid = unique_name(&dir, stem(&id));
-    fs::rename(trash_dir(&st).join(&id), dir.join(&nid)).map_err(|e| e.to_string())?;
+    let trash = trash_dir(&st);
+    // Back to its project, which is made again if it is gone.
+    let folder = folders::folder_of(&id);
+    fs::create_dir_all(dir.join(folder)).map_err(|e| e.to_string())?;
+    let nid = folders::join(folder, &unique_name(&dir.join(folder), stem(folders::file_of(&id))));
+    fs::rename(trash.join(&id), dir.join(&nid)).map_err(|e| e.to_string())?;
+    if !folder.is_empty() {
+        folders::remove_empty(&trash, folder);
+    }
     Ok(nid)
 }
 
 /// "Delete forever" still goes through the system's own trash.
 #[tauri::command]
 fn delete_forever(st: tauri::State<AppState>, id: String) -> Result<(), String> {
-    trash::delete(trash_dir(&st).join(&id)).map_err(|e| e.to_string())
+    let trash = trash_dir(&st);
+    trash::delete(trash.join(&id)).map_err(|e| e.to_string())?;
+    if !folders::folder_of(&id).is_empty() {
+        folders::remove_empty(&trash, folders::folder_of(&id));
+    }
+    Ok(())
 }
 
 #[tauri::command]
 fn empty_trash(st: tauri::State<AppState>) -> Result<(), String> {
     let dir = trash_dir(&st);
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for e in rd.filter_map(|e| e.ok()) {
-            if e.path().extension().map(|x| x == "md").unwrap_or(false) {
-                trash::delete(e.path()).map_err(|e| e.to_string())?;
-            }
-        }
+    for (name, _) in note_files(&dir).unwrap_or_default() {
+        trash::delete(dir.join(&name)).map_err(|e| e.to_string())?;
     }
+    remove_empty_trash_folders(&dir);
     Ok(())
 }
 
+fn remove_empty_trash_folders(trash: &Path) {
+    for f in folders::list(trash) {
+        folders::remove_empty(trash, &f.path);
+    }
+}
+
 fn purge_old_trash(st: &AppState) {
-    let Ok(rd) = fs::read_dir(trash_dir(st)) else { return };
-    for e in rd.filter_map(|e| e.ok()) {
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .map(|d| d.as_secs() > TRASH_DAYS * 86_400)
-            .unwrap_or(false);
+    let dir = trash_dir(st);
+    for (name, md) in note_files(&dir).unwrap_or_default() {
+        let old = md.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > TRASH_DAYS * 86_400);
         if old {
-            let _ = trash::delete(e.path());
+            let _ = trash::delete(dir.join(&name));
         }
     }
+    remove_empty_trash_folders(&dir);
 }
 
 // ---------------------------------------------------------------- link previews
@@ -1154,9 +1350,9 @@ async fn open_sticky(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn new_sticky(app: AppHandle, color: Option<String>) -> Result<String, String> {
+async fn new_sticky(app: AppHandle, color: Option<String>, folder: Option<String>) -> Result<String, String> {
     let dir = app.state::<AppState>().folder();
-    let id = new_note_file(&dir, &color.unwrap_or_else(|| "yellow".into()), "")?;
+    let id = new_note_file(&dir, &folder.unwrap_or_default(), &color.unwrap_or_else(|| "yellow".into()), "")?;
     open_sticky_window(&app, &id)?;
     Ok(id)
 }
@@ -1584,7 +1780,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "open" => show_main(app),
             "new" => {
                 let dir = app.state::<AppState>().folder();
-                if let Ok(id) = new_note_file(&dir, "yellow", "") {
+                if let Ok(id) = new_note_file(&dir, "", "yellow", "") {
                     let _ = open_sticky_window(app, &id);
                 }
             }
@@ -1727,6 +1923,7 @@ pub fn run() {
                 settings: Mutex::new(Settings { open: vec![], ..saved }),
                 cfg_path,
                 labels: Mutex::new(HashMap::new()),
+                start_days: Mutex::new(HashMap::new()),
                 collapsed: Mutex::new(HashSet::new()),
                 watcher: Mutex::new(None),
                 last_persist: Mutex::new(Instant::now()),
@@ -1811,6 +2008,13 @@ pub fn run() {
         .on_window_event(on_window_event)
         .invoke_handler(tauri::generate_handler![
             list_notes,
+            list_folders,
+            create_folder,
+            rename_folder,
+            delete_folder,
+            move_note,
+            create_journal,
+            journal_info,
             get_note,
             my_note,
             create_note,
@@ -1942,8 +2146,38 @@ mod tests {
         assert_eq!(note_id_from(&dir, "Note").as_deref(), Some("Note.md"));
         assert_eq!(note_id_from(&dir, &dir.join("Note.md").to_string_lossy()).as_deref(), Some("Note.md"));
         assert_eq!(note_id_from(&dir, "Missing.md"), None);
+        fs::create_dir_all(dir.join("P/.hidden")).unwrap();
+        fs::write(dir.join("P/Note.md"), "x").unwrap();
+        fs::write(dir.join("P/.hidden/Note.md"), "x").unwrap();
+        assert_eq!(note_id_from(&dir, "P/Note").as_deref(), Some("P/Note.md"));
+        assert_eq!(note_id_from(&dir, &dir.join("P").join("Note.md").to_string_lossy()).as_deref(), Some("P/Note.md"));
+        assert_eq!(note_id_from(&dir, "P/../Note.md"), None);
+        assert_eq!(note_id_from(&dir, "P/.hidden/Note.md"), None);
         assert_eq!(note_id_from(&dir, &std::env::temp_dir().join("Note.md").to_string_lossy()), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn journals_are_one_entry_with_their_days() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        fs::create_dir_all(dir.join("P")).unwrap();
+        let j = folders::create_journal(&dir, "P").unwrap();
+        fs::write(dir.join("P/Plan.md"), "plan").unwrap();
+        // The first page makes the file; a pinned journal stays pinned the next day.
+        write_note(&dir, "P/Journal/2026-12-28.md", "monday", Some("blue"), Some(&base(""))).unwrap();
+        let f = dir.join("P/Journal/2026-12-28.md");
+        fs::write(&f, fs::read_to_string(&f).unwrap().replace("color: blue", "color: blue\npinned: true")).unwrap();
+        write_note(&dir, "P/Journal/2026-12-29.md", "tuesday", Some("pink"), Some(&base(""))).unwrap();
+        assert!(note_pinned(&dir, &j));
+
+        let mut notes: Vec<Note> = note_files(&dir).unwrap().iter().filter_map(|(n, _)| read_note(&dir, n, &[])).collect();
+        gather_journals(&dir, &mut notes, &[]);
+        notes.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(notes.iter().map(|n| (n.id.as_str(), n.folder.as_str())).collect::<Vec<_>>(), [("P/Journal/", "P"), ("P/Plan.md", "P")]);
+        let n = &notes[0];
+        assert_eq!((n.body.as_str(), n.color.as_str(), n.pinned), ("tuesday", "pink", true));
+        assert_eq!(n.pages.as_ref().unwrap().iter().map(|p| p.date.as_str()).collect::<Vec<_>>(), ["2026-12-29", "2026-12-28"]);
     }
 
     fn base(body: &str) -> Base {

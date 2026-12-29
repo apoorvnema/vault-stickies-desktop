@@ -22,6 +22,8 @@
     <button id="settingsBtn" class="icon-btn" title="Settings"></button>
   </header>
 
+  <nav id="folders" class="folders" aria-label="Projects" hidden></nav>
+
   <section class="composer" id="composer">
     <div id="cCollapsed" class="c-collapsed">Take a note…</div>
     <div id="cExpanded" class="c-expanded" hidden>
@@ -45,6 +47,18 @@
   <main id="trashGrid" class="grid"></main>
   <p id="empty" class="empty" hidden>Notes you add appear here.</p>
   <div id="toast" class="toast" hidden></div>
+
+  <dialog id="nameDlg" class="small">
+    <form method="dialog">
+      <h2 id="nameTitle"></h2>
+      <label class="field"><span>Name</span><input id="nameInput" type="text" maxlength="60" autocomplete="off" /></label>
+      <p id="nameErr" class="err" hidden></p>
+      <div class="actions">
+        <button type="button" id="nameCancel" class="text-btn">Cancel</button>
+        <button id="nameOk" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="settings">
     <form method="dialog" id="settingsForm">
