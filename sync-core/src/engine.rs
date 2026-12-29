@@ -10,6 +10,8 @@
 //! - Deleted on one side and unchanged on the other: deleted on both (here it
 //!   goes to the folder's `.trash`). Deleted on one side but edited on the
 //!   other: the edit wins and the note comes back.
+//! - Moved to another folder on one side (same file name and content under a
+//!   new path): moved on the other too, taking an edit made there along.
 //! - Deletions done here are added to the plugin's deletion history so other
 //!   devices running Remotely Sync delete the file instead of re-uploading it.
 
@@ -19,7 +21,7 @@ use rand::RngCore;
 
 use crate::crypto;
 use crate::error::{Result, SyncError};
-use crate::local::{is_synced_name, LocalEntry, LocalStore};
+use crate::local::{split_name, LocalEntry, LocalStore};
 use crate::merge::{merge_note, merge_without_base};
 use crate::meta::{RemoteMetadata, METADATA_FILE};
 use crate::remote::{Remote, RemoteEntry};
@@ -142,6 +144,8 @@ struct Ctx<'a> {
     report: SyncReport,
     prefix: String,
     cipher: crypto::Cipher,
+    /// The names listed here, in lower case (see [`Ctx::hidden_here`]).
+    listed: BTreeSet<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -220,7 +224,7 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let Some(name) = plain.strip_prefix(&self.prefix) else { continue };
-            if !is_synced_name(name) {
+            if !self.state.covers(name) {
                 continue;
             }
             // With encryption the same path can exist under two names; keep the newest.
@@ -374,6 +378,101 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// True when a note missing from the listing is there after all, e.g.
+    /// under a folder name Windows spells differently. That is no deletion.
+    /// (A note whose name only changed in upper or lower case is one.)
+    fn hidden_here(&self, name: &str) -> bool {
+        self.local.exists(name) && !self.listed.contains(&name.to_lowercase())
+    }
+
+    /// Notes that only changed folder, on one side. Handled before the rest,
+    /// where a move would be a deletion and a new note: that would fill the
+    /// trash, and bring the old one back if it was edited on the other side.
+    /// Names dealt with are taken out of `locals` and `remotes`, and out of the state.
+    fn follow_moves(
+        &mut self,
+        locals: &mut BTreeMap<String, LocalEntry>,
+        remotes: &mut BTreeMap<String, RemoteEntry>,
+        deletions: &mut Vec<String>,
+        done: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let file = |n: &str| split_name(n).1.to_string();
+        // New names on one side only, by file name.
+        let mut new_there: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut new_here: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for n in remotes.keys().filter(|n| !locals.contains_key(*n) && !self.state.files.contains_key(*n)) {
+            new_there.entry(file(n)).or_default().push(n.clone());
+        }
+        for n in locals.keys().filter(|n| !remotes.contains_key(*n) && !self.state.files.contains_key(*n)) {
+            new_here.entry(file(n)).or_default().push(n.clone());
+        }
+        if new_there.is_empty() && new_here.is_empty() {
+            return Ok(());
+        }
+        let known: Vec<(String, FileState)> = self.state.files.iter().map(|(n, s)| (n.clone(), s.clone())).collect();
+        for (old, st) in known {
+            match (locals.get(&old).cloned(), remotes.get(&old).cloned()) {
+                // Moved on the other side.
+                (Some(l), None) => {
+                    let Some(names) = new_there.get_mut(&file(&old)) else { continue };
+                    let mut found = None;
+                    for (i, n) in names.iter().enumerate() {
+                        if hash(&self.download(&remotes[n])?) == st.hash {
+                            found = Some(i);
+                            break;
+                        }
+                    }
+                    let Some(i) = found else { continue };
+                    let data = self.local.read(&old)?;
+                    if !self.local_unchanged_since(&old, Some(&l)) {
+                        continue;
+                    }
+                    let new = names.remove(i);
+                    let r = remotes[&new].clone();
+                    let Some(le) = self.write_local(&new, &data, None)? else { continue };
+                    if hash(&data) == st.hash {
+                        self.record(&new, &data, &le, &r);
+                    } else {
+                        self.upload(&new, &data, &le, Some(&r.key))?;
+                    }
+                    self.local.remove(&old)?;
+                    self.forget(&old);
+                    self.report.downloaded.push(new.clone());
+                    done.extend([old, new]);
+                }
+                // Moved here, and edited on the other side meanwhile.
+                (None, Some(r)) if st.remote_fp != r.fingerprint() => {
+                    let Some(names) = new_here.get_mut(&file(&old)) else { continue };
+                    let mut found = None;
+                    for (i, n) in names.iter().enumerate() {
+                        if hash(&self.local.read(n)?) == st.hash {
+                            found = Some(i);
+                            break;
+                        }
+                    }
+                    let Some(i) = found else { continue };
+                    let new = names.remove(i);
+                    let data = self.download(&r)?;
+                    let Some(le) = self.write_local(&new, &data, locals.get(&new))? else { continue };
+                    self.upload(&new, &data, &le, None)?;
+                    self.remote.delete(&r.key)?;
+                    self.state.names.remove(&r.key);
+                    self.forget(&old);
+                    deletions.push(old.clone());
+                    self.report.deleted_remote.push(old.clone());
+                    self.report.downloaded.push(new.clone());
+                    done.extend([old, new]);
+                }
+                _ => {}
+            }
+        }
+        for n in done.iter() {
+            locals.remove(n);
+            remotes.remove(n);
+        }
+        Ok(())
+    }
+
     fn sync_one(
         &mut self,
         name: &str,
@@ -477,7 +576,9 @@ impl<'a> Ctx<'a> {
             (None, Some(r)) => {
                 let remote_changed =
                     st.as_ref().map(|s| s.remote_fp != r.fingerprint() || s.remote_key != r.key).unwrap_or(true);
-                if st.is_some() && !remote_changed {
+                if st.is_some() && !remote_changed && self.hidden_here(name) {
+                    self.report.skipped.push(name.to_string());
+                } else if st.is_some() && !remote_changed {
                     // Deleted here: delete it on the remote too.
                     self.remote.delete(&r.key)?;
                     self.forget(name);
@@ -582,9 +683,16 @@ pub fn sync_with_sibling(
     if state.remote_id != cfg.state_id() {
         *state = SyncState { remote_id: cfg.state_id(), ..Default::default() };
     }
-    let mut ctx = Ctx { local, remote, cfg, state, sibling, report: SyncReport::default(), prefix: cfg.prefix(), cipher: cfg.cipher() };
+    let mut ctx = Ctx { local, remote, cfg, state, sibling, report: SyncReport::default(), prefix: cfg.prefix(), cipher: cfg.cipher(), listed: BTreeSet::new() };
+    // With the vault's own root as the notes folder, subfolders are the rest
+    // of the vault: only the top level takes part. Notes in subfolders synced
+    // before are left alone on both sides, not taken for deleted.
+    ctx.state.flat = cfg.folder.is_empty() || !local.subfolders();
+    if ctx.state.flat {
+        ctx.state.files.retain(|n, _| !n.contains('/'));
+    }
 
-    let view = ctx.view()?;
+    let mut view = ctx.view()?;
     // A remote with nothing at all on it (no notes, no change marker, no
     // deletion history) while this device synced notes before is far more
     // likely a wrong address, base folder or bucket than every note deleted
@@ -594,15 +702,21 @@ pub fn sync_with_sibling(
         return Err(SyncError::RemoteLooksEmpty(synced_before));
     }
     let meta = if cfg.remote_history() { ctx.read_metadata(&view.metadata)? } else { RemoteMetadata::default() };
-    let locals: BTreeMap<String, LocalEntry> = local.list()?.into_iter().map(|e| (e.name.clone(), e)).collect();
-
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    names.extend(locals.keys().cloned());
-    names.extend(view.notes.keys().cloned());
-    names.extend(ctx.state.files.keys().cloned());
+    let mut locals: BTreeMap<String, LocalEntry> =
+        local.list()?.into_iter().filter(|e| ctx.state.covers(&e.name)).map(|e| (e.name.clone(), e)).collect();
+    ctx.listed = locals.keys().map(|n| n.to_lowercase()).collect();
 
     let mut deletions = Vec::new();
     let mut first_error = None;
+    let mut moved = BTreeSet::new();
+    if let Err(e) = ctx.follow_moves(&mut locals, &mut view.notes, &mut deletions, &mut moved) {
+        first_error = Some(e);
+    }
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    names.extend(locals.keys().cloned());
+    names.extend(view.notes.keys().cloned());
+    names.extend(ctx.state.files.keys().filter(|n| !moved.contains(*n)).cloned());
+
     for name in &names {
         if let Err(e) = ctx.sync_one(name, locals.get(name), view.notes.get(name), &meta, &mut deletions) {
             // One bad note must not stop the others; report the first error at the end.
@@ -657,7 +771,7 @@ pub fn remote_changed(remote: &dyn Remote, cfg: &SyncConfig, state: &SyncState) 
                 },
             };
             let Some(name) = plain.strip_prefix(&prefix) else { continue };
-            if !is_synced_name(name) {
+            if !state.covers(name) {
                 continue;
             }
             seen += 1;
@@ -677,7 +791,7 @@ pub fn remote_changed(remote: &dyn Remote, cfg: &SyncConfig, state: &SyncState) 
     let mut seen = 0usize;
     for e in remote.list(&prefix)? {
         let Some(name) = e.key.strip_prefix(&prefix) else { continue };
-        if !is_synced_name(name) {
+        if !state.covers(name) {
             continue;
         }
         seen += 1;

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Remote, RemoteEntry};
 use crate::error::{Result, SyncError};
-use crate::local::{is_synced_name, FsStore, LocalStore};
+use crate::local::{is_synced_name, is_vault_root, note_files, split_name, FsStore, LocalStore};
 use crate::state::{hash, short, FileState, Gone, SyncState, GONE_KEEP_MS, SEEN_KEEP};
 
 /// In the side folder: the contents the notes had as peers changed them,
@@ -33,6 +33,8 @@ pub struct FolderRemote {
     notes: PathBuf,
     side: PathBuf,
     prefix: String,
+    /// Notes in subfolders are served too (not when `notes` is a vault's root).
+    deep: bool,
 }
 
 fn ms(t: SystemTime) -> i64 {
@@ -47,7 +49,41 @@ fn side_name(key: &str) -> String {
 impl FolderRemote {
     /// `notes` is the notes folder; `side` holds the sync's own files.
     pub fn new(notes: impl Into<PathBuf>, side: impl Into<PathBuf>) -> Self {
-        FolderRemote { notes: notes.into(), side: side.into(), prefix: format!("{PEER_PREFIX}/") }
+        let notes = notes.into();
+        let deep = !is_vault_root(&notes);
+        let r = FolderRemote { notes, side: side.into(), prefix: format!("{PEER_PREFIX}/"), deep };
+        if deep {
+            r.adopt_side_notes();
+        }
+        r
+    }
+
+    /// Versions without subfolders kept a phone's `Folder/Note.md` in the side
+    /// folder. Puts those notes where they belong; otherwise the phone would
+    /// take them for deleted here.
+    fn adopt_side_notes(&self) {
+        let Ok(rd) = fs::read_dir(&self.side) else { return };
+        for d in rd.flatten() {
+            let Ok(file) = d.file_name().into_string() else { continue };
+            let Ok(key) = percent_encoding::percent_decode_str(&file).decode_utf8() else { continue };
+            let Some(name) = self.note(&key) else { continue };
+            let Ok(data) = fs::read(d.path()) else { continue };
+            let store = FsStore::new(&self.notes);
+            let to = match store.read(name) {
+                Ok(here) if here == data => None,
+                // Another note took the name: keep both.
+                Ok(_) => {
+                    let (folder, file) = split_name(name);
+                    let stem = file.strip_suffix(".md").unwrap_or(file);
+                    let free = crate::local::unique_name(&self.notes.join(folder), &format!("{stem} (from phone)"));
+                    Some(if folder.is_empty() { free } else { format!("{folder}/{free}") })
+                }
+                Err(_) => Some(name.to_string()),
+            };
+            if to.map(|to| store.write(&to, &data).is_ok()).unwrap_or(true) {
+                let _ = fs::remove_file(d.path());
+            }
+        }
     }
 
     pub fn notes_dir(&self) -> &Path {
@@ -107,7 +143,7 @@ impl FolderRemote {
 
     /// The note a key names, if it names one.
     fn note<'a>(&self, key: &'a str) -> Option<&'a str> {
-        key.strip_prefix(&self.prefix).filter(|n| is_synced_name(n))
+        key.strip_prefix(&self.prefix).filter(|n| is_synced_name(n) && (self.deep || !n.contains('/')))
     }
 
     fn check_key(key: &str) -> Result<()> {
@@ -135,29 +171,26 @@ impl FolderRemote {
     /// Everything, for listing and for change tokens.
     fn all(&self) -> Result<Vec<RemoteEntry>> {
         let mut out = Vec::new();
-        for (dir, notes) in [(&self.notes, true), (&self.side, false)] {
-            let rd = match fs::read_dir(dir) {
-                Ok(rd) => rd,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            for d in rd.flatten() {
-                let Ok(name) = d.file_name().into_string() else { continue };
-                let key = if notes {
-                    if !is_synced_name(&name) {
+        for (name, _) in note_files(&self.notes)? {
+            if let Some(e) = Self::entry(format!("{}{name}", self.prefix), &self.notes.join(&name)) {
+                out.push(e);
+            }
+        }
+        match fs::read_dir(&self.side) {
+            Ok(rd) => {
+                for d in rd.flatten() {
+                    let Ok(name) = d.file_name().into_string() else { continue };
+                    let Ok(key) = percent_encoding::percent_decode_str(&name).decode_utf8() else { continue };
+                    if name.starts_with('.') {
                         continue;
                     }
-                    format!("{}{name}", self.prefix)
-                } else {
-                    match percent_encoding::percent_decode_str(&name).decode_utf8() {
-                        Ok(k) if !name.starts_with('.') => k.into_owned(),
-                        _ => continue,
+                    if let Some(e) = Self::entry(key.into_owned(), &d.path()) {
+                        out.push(e);
                     }
-                };
-                if let Some(e) = Self::entry(key, &d.path()) {
-                    out.push(e);
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
         out.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(out)
@@ -319,9 +352,38 @@ mod tests {
             assert!(remote.put(k, b"x", 0).is_err(), "{k}");
         }
         // Odd but harmless keys land in the side folder, encoded.
-        remote.put("Sticky/sub/x.md", b"x", 0).unwrap();
-        assert!(tmp.path().join("s").join("Sticky%2Fsub%2Fx.md").exists());
-        assert_eq!(remote.get("Sticky/sub/x.md").unwrap(), b"x");
+        remote.put("Sticky/.sub/x.md", b"x", 0).unwrap();
+        assert!(tmp.path().join("s").join("Sticky%2F.sub%2Fx.md").exists());
+        assert_eq!(remote.get("Sticky/.sub/x.md").unwrap(), b"x");
+    }
+
+    #[test]
+    fn serves_notes_in_subfolders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (notes, side) = (tmp.path().join("n"), tmp.path().join("s"));
+        // Left in the side folder by a version without subfolders.
+        fs::create_dir_all(&side).unwrap();
+        fs::create_dir_all(notes.join("P")).unwrap();
+        fs::write(side.join("Sticky%2FP%2Fold.md"), "old").unwrap();
+        fs::write(side.join("Sticky%2FP%2Ftaken.md"), "phone's").unwrap();
+        fs::write(notes.join("P/taken.md"), "desk's").unwrap();
+        let r = FolderRemote::new(&notes, &side);
+        assert_eq!(fs::read_to_string(notes.join("P/old.md")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(notes.join("P/taken.md")).unwrap(), "desk's");
+        assert_eq!(fs::read_to_string(notes.join("P/taken (from phone).md")).unwrap(), "phone's");
+
+        r.put("Sticky/Q/x.md", b"x", 0).unwrap();
+        assert_eq!(fs::read_to_string(notes.join("Q/x.md")).unwrap(), "x");
+        let keys: Vec<_> = r.list("").unwrap().into_iter().map(|e| e.key).collect();
+        assert_eq!(keys, vec!["Sticky/P/old.md", "Sticky/P/taken (from phone).md", "Sticky/P/taken.md", "Sticky/Q/x.md"]);
+        r.delete("Sticky/Q/x.md").unwrap();
+        assert!(notes.join(".trash/Q/x.md").exists());
+        assert!(!notes.join("Q").exists());
+
+        // A vault's own root: the rest of the vault stays out of it.
+        fs::create_dir_all(notes.join(".obsidian")).unwrap();
+        let r = FolderRemote::new(&notes, &side);
+        assert!(r.list("").unwrap().is_empty());
     }
 
     #[test]
