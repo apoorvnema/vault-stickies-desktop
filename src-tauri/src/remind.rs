@@ -157,8 +157,10 @@ fn show(app: &AppHandle, due: &[Reminder], new: bool) {
     } else {
         // It must not take the keyboard from what the user is typing in. The
         // page asks for its size and place once it knows its height.
+        let theme = app.state::<AppState>().settings.lock().unwrap().theme();
         let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("reminders.html".into()))
             .title("Reminders")
+            .theme(theme)
             .decorations(false)
             .always_on_top(true)
             .visible_on_all_workspaces(true)
@@ -302,6 +304,7 @@ mod tests {
             modified: 0,
             open: false,
             pinned: false,
+            key: 0,
             reminder: reminder.map(String::from),
         }
     }

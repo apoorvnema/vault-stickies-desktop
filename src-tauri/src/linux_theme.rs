@@ -3,34 +3,44 @@
 //! WebKitGTK goes dark when the GTK theme's name ends in "-dark", even if the
 //! desktop itself is set to light (Tauri only passes on a wish for dark). When
 //! the desktop says light, this swaps the name for its light version, in this
-//! app only.
+//! app only. A theme picked in the app's Settings goes before the desktop's.
 
 use gtk::{gio, glib, prelude::*};
 use std::cell::Cell;
+use tauri::Theme;
 
 thread_local! {
     /// Set while `apply` changes the theme name, which signals a change itself.
     static APPLYING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Applies the desktop's choice now and whenever the GTK theme changes. Call it
-/// on the main thread; call `apply` when the desktop's light/dark choice changes.
-pub fn start() {
-    apply();
+/// Applies light or dark now and whenever the GTK theme changes. `picked` gives
+/// the theme from the app's Settings. Call it on the main thread; call `apply`
+/// when that choice or the desktop's light/dark choice changes.
+pub fn start(picked: impl Fn() -> Option<Theme> + 'static) {
+    apply(picked());
     if let Some(s) = gtk::Settings::default() {
-        s.connect_gtk_theme_name_notify(|_| apply());
+        s.connect_gtk_theme_name_notify(move |_| apply(picked()));
     }
 }
 
-pub fn apply() {
+/// `picked`: the theme from the app's Settings, `None` to follow the desktop.
+pub fn apply(picked: Option<Theme>) {
     let Some(settings) = gtk::Settings::default() else { return };
     if APPLYING.replace(true) {
         return;
     }
     // Back to the desktop's own theme name before looking at it.
     settings.reset_property("gtk-theme-name");
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if wants_light(color_scheme(), &desktop) {
+    if let Some(t) = picked {
+        // Tauri sets this back to the desktop's choice whenever that changes.
+        settings.set_gtk_application_prefer_dark_theme(t == Theme::Dark);
+    }
+    let light = match picked {
+        Some(t) => t == Theme::Light,
+        None => wants_light(color_scheme(), &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()),
+    };
+    if light {
         let name = settings.gtk_theme_name().unwrap_or_default();
         if let Some(light) = light_name(&name) {
             settings.set_gtk_theme_name(Some(light));
