@@ -295,7 +295,6 @@ mod tests {
     use super::*;
 
     fn note(id: &str, reminder: Option<&str>, body: &str) -> Note {
-            key: 0,
         Note {
             id: id.into(),
             title: id.into(),
@@ -305,6 +304,7 @@ mod tests {
             modified: 0,
             open: false,
             pinned: false,
+            key: 0,
             reminder: reminder.map(String::from),
         }
     }
