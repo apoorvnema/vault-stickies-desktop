@@ -223,6 +223,7 @@ function markClipped() {
 }
 const markClippedSoon = debounce(markClipped, 100);
 window.addEventListener("resize", markClippedSoon);
+document.addEventListener("load", (e) => e.target.tagName === "IMG" && markClippedSoon(), true);
 
 function drawTrash() {
   const q = query.trim().toLowerCase();
@@ -539,6 +540,59 @@ function drawComposerSwatches() {
     })
   );
 }
+// Images added to the new note, as the lines that show them.
+let cPics = [];
+let cAdding = false; // choosing or drawing one: a click elsewhere doesn't close the composer
+$("#cPhoto").innerHTML = $("#cPhoto0").innerHTML = ICON.image;
+$("#cDraw").innerHTML = $("#cDraw0").innerHTML = ICON.draw;
+function drawPics() {
+  $("#cPics").replaceChildren(
+    ...cPics.map((line, i) => {
+      const el = document.createElement("div");
+      el.className = "c-pic";
+      el.innerHTML = `${imageHTML(imageOnly(line))}<button title="Remove image">${ICON.x}</button>`;
+      el.querySelector("button").addEventListener("click", () => {
+        cPics.splice(i, 1);
+        drawPics();
+      });
+      return el;
+    })
+  );
+}
+async function addToComposer(getLines) {
+  openComposer();
+  cAdding = true;
+  try {
+    cPics.push(...(await getLines()));
+    drawPics();
+  } catch (e) {
+    toast(e.message || String(e));
+  }
+  cAdding = false;
+  $("#cText").focus();
+}
+const photosToComposer = (files) => addToComposer(() => addPhotos(files));
+const drawToComposer = () => addToComposer(async () => [await drawLine()].filter(Boolean));
+for (const b of ["#cPhoto", "#cPhoto0"]) $(b).addEventListener("click", (e) => { e.stopPropagation(); choosePhotos(photosToComposer); });
+for (const b of ["#cDraw", "#cDraw0"]) $(b).addEventListener("click", (e) => { e.stopPropagation(); drawToComposer(); });
+document.addEventListener("paste", (e) => {
+  const files = imageFiles(e.clipboardData);
+  if (document.querySelector("dialog[open], .draw") || view !== "notes") return;
+  if (!files.length) return pastedPicture(e.clipboardData, photosToComposer);
+  e.preventDefault();
+  photosToComposer(files);
+});
+// Image files dropped on the board make a new note.
+document.addEventListener("dragover", (e) => {
+  if (!dragging && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  if (dragging || !e.dataTransfer.files.length) return;
+  e.preventDefault(); // or the window would show the file instead of the board
+  const files = imageFiles(e.dataTransfer);
+  if (files.length && view === "notes") photosToComposer(files);
+});
+
 function openComposer() {
   $("#cCollapsed").hidden = true;
   $("#cExpanded").hidden = false;
@@ -547,7 +601,9 @@ function openComposer() {
   $("#cText").focus();
 }
 async function closeComposer(asSticky = false) {
-  const text = $("#cText").value.replace(/\s+$/, "");
+  const text = [...cPics, $("#cText").value.replace(/\s+$/, "")].filter((s) => s).join("\n");
+  cPics = [];
+  drawPics();
   $("#cText").value = "";
   $("#cExpanded").hidden = true;
   $("#cCollapsed").hidden = false;
@@ -567,10 +623,10 @@ $("#cText").addEventListener("input", (e) => {
   e.target.style.height = e.target.scrollHeight + "px";
 });
 document.addEventListener("mousedown", (e) => {
-  if (!$("#cExpanded").hidden && !composer.contains(e.target)) closeComposer(false);
+  if (!cAdding && !$("#cExpanded").hidden && !composer.contains(e.target)) closeComposer(false);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#cExpanded").hidden) closeComposer(false);
+  if (e.key === "Escape" && !cAdding && !$("#cExpanded").hidden) closeComposer(false);
   if (e.ctrlKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
     invoke("new_sticky", { color: "yellow", folder });
