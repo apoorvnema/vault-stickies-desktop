@@ -12,6 +12,9 @@
 //!   other: the edit wins and the note comes back.
 //! - Moved to another folder on one side (same file name and content under a
 //!   new path): moved on the other too, taking an edit made there along.
+//! - An image in the attachments folder is never merged: if both sides changed
+//!   it, both files are kept. The apps give every photo and every version of a
+//!   drawing a new name, so this only happens to files edited elsewhere.
 //! - Deletions done here are added to the plugin's deletion history so other
 //!   devices running Remotely Sync delete the file instead of re-uploading it.
 
@@ -21,7 +24,7 @@ use rand::RngCore;
 
 use crate::crypto;
 use crate::error::{Result, SyncError};
-use crate::local::{split_name, LocalEntry, LocalStore};
+use crate::local::{is_attachment_name, split_name, LocalEntry, LocalStore, MAX_ATTACHMENT};
 use crate::merge::{merge_note, merge_without_base};
 use crate::meta::{RemoteMetadata, METADATA_FILE};
 use crate::remote::{Remote, RemoteEntry};
@@ -116,6 +119,11 @@ pub struct SyncReport {
 impl SyncReport {
     pub fn changed_local(&self) -> bool {
         !(self.downloaded.is_empty() && self.trashed_local.is_empty() && self.merged.is_empty() && self.conflicts.is_empty())
+    }
+
+    /// The notes among [`SyncReport::trashed_local`], without their images: what to tell the user.
+    pub fn trashed_notes(&self) -> Vec<&str> {
+        self.trashed_local.iter().map(String::as_str).filter(|n| !is_attachment_name(n)).collect()
     }
 
     pub fn changed_remote(&self) -> bool {
@@ -292,7 +300,7 @@ impl<'a> Ctx<'a> {
             name.to_string(),
             FileState {
                 hash: h,
-                base: base_text(data),
+                base: if is_attachment_name(name) { None } else { base_text(data) },
                 local_mtime: local.mtime,
                 local_size: local.size,
                 remote_key: remote.key.clone(),
@@ -328,7 +336,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn conflict_name(&self, name: &str) -> String {
-        let stem = name.strip_suffix(".md").unwrap_or(name);
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "md"));
         let device: String = self
             .cfg
             .device
@@ -337,11 +345,11 @@ impl<'a> Ctx<'a> {
             .collect();
         let when = chrono::Local::now().format("%Y-%m-%d %H-%M");
         let base = format!("{stem} (conflict {} {when})", device.trim());
-        let first = format!("{base}.md");
+        let first = format!("{base}.{ext}");
         if !self.local.exists(&first) {
             return first;
         }
-        (2..).map(|i| format!("{base} {i}.md")).find(|n| !self.local.exists(n)).unwrap()
+        (2..).map(|i| format!("{base} {i}.{ext}")).find(|n| !self.local.exists(n)).unwrap()
     }
 
     /// Both sides changed `name` differently.
@@ -354,7 +362,8 @@ impl<'a> Ctx<'a> {
         remote_data: Vec<u8>,
         base: Option<String>,
     ) -> Result<()> {
-        if let (Ok(ours), Ok(theirs)) = (std::str::from_utf8(&local_data), std::str::from_utf8(&remote_data)) {
+        let texts = (std::str::from_utf8(&local_data), std::str::from_utf8(&remote_data));
+        if let (false, (Ok(ours), Ok(theirs))) = (is_attachment_name(name), texts) {
             let merged = match &base {
                 Some(base) => merge_note(base, ours, theirs),
                 None => merge_without_base(ours, theirs),
@@ -688,9 +697,10 @@ pub fn sync_with_sibling(
     // of the vault: only the top level takes part. Notes in subfolders synced
     // before are left alone on both sides, not taken for deleted.
     ctx.state.flat = cfg.folder.is_empty() || !local.subfolders();
-    if ctx.state.flat {
-        ctx.state.files.retain(|n, _| !n.contains('/'));
-    }
+    ctx.state.images = local.images();
+    let mut files = std::mem::take(&mut ctx.state.files);
+    files.retain(|n, _| ctx.state.covers(n));
+    ctx.state.files = files;
 
     let mut view = ctx.view()?;
     // A remote with nothing at all on it (no notes, no change marker, no
@@ -717,7 +727,16 @@ pub fn sync_with_sibling(
     names.extend(view.notes.keys().cloned());
     names.extend(ctx.state.files.keys().filter(|n| !moved.contains(*n)).cloned());
 
-    for name in &names {
+    // Images first, so another device doesn't get a note before its photos.
+    let (images, notes): (Vec<_>, Vec<_>) = names.into_iter().partition(|n| is_attachment_name(n));
+
+    for name in images.iter().chain(&notes) {
+        // An image too large to sync is left alone on both sides, also when it
+        // was synced before it grew: skipping only one side would look like a deletion.
+        let size = locals.get(name).map(|l| l.size).max(view.notes.get(name).map(|r| r.size));
+        if is_attachment_name(name) && size.is_some_and(|s| s > MAX_ATTACHMENT) {
+            continue;
+        }
         if let Err(e) = ctx.sync_one(name, locals.get(name), view.notes.get(name), &meta, &mut deletions) {
             // One bad note must not stop the others; report the first error at the end.
             if first_error.is_none() {
@@ -774,8 +793,13 @@ pub fn remote_changed(remote: &dyn Remote, cfg: &SyncConfig, state: &SyncState) 
             if !state.covers(name) {
                 continue;
             }
+            let known = state.files.get(name);
+            if e.size > MAX_ATTACHMENT && is_attachment_name(name) {
+                seen += usize::from(known.is_some()); // never synced, so never news
+                continue;
+            }
             seen += 1;
-            match state.files.get(name) {
+            match known {
                 Some(s) if s.remote_fp == e.fingerprint() => {}
                 _ => return Ok(true),
             }
@@ -794,8 +818,13 @@ pub fn remote_changed(remote: &dyn Remote, cfg: &SyncConfig, state: &SyncState) 
         if !state.covers(name) {
             continue;
         }
+        let known = state.files.get(name);
+        if e.size > MAX_ATTACHMENT && is_attachment_name(name) {
+            seen += usize::from(known.is_some()); // never synced, so never news
+            continue;
+        }
         seen += 1;
-        match state.files.get(name) {
+        match known {
             Some(s) if s.remote_fp == e.fingerprint() => {}
             _ => return Ok(true),
         }

@@ -169,7 +169,7 @@ impl Remote for WebdavRemote {
 
     fn get(&self, key: &str) -> Result<Vec<u8>> {
         let url = self.url(key);
-        let res = self.req("GET", &url).call().map_err(|e| http_err(e, &format!("GET {key}")))?;
+        let res = self.req("GET", &url).timeout(super::DOWNLOAD_TIMEOUT).call().map_err(|e| http_err(e, &format!("GET {key}")))?;
         let mut buf = Vec::new();
         std::io::Read::read_to_end(&mut res.into_reader(), &mut buf)?;
         Ok(buf)
@@ -178,7 +178,7 @@ impl Remote for WebdavRemote {
     #[allow(clippy::result_large_err)] // ureq::Error, used only inside
     fn put(&self, key: &str, data: &[u8], _mtime: i64) -> Result<RemoteEntry> {
         let url = self.url(key);
-        let send = || self.req("PUT", &url).set("Content-Type", "application/octet-stream").send_bytes(data);
+        let send = || self.req("PUT", &url).timeout(super::transfer_timeout(data.len())).set("Content-Type", "application/octet-stream").send_bytes(data);
         match send() {
             Ok(_) => {}
             Err(ureq::Error::Status(409 | 404, _)) => {
