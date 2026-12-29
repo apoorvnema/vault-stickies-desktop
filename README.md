@@ -32,7 +32,7 @@ That's needed only the first time. If macOS says the app "is damaged", run this 
 xattr -cr "/Applications/Vault Stickies.app"
 ```
 
-Not on a tagged release yet? Every push builds the Mac app: open the newest green [CI run](https://github.com/apoorvnema/vault-stickies-desktop/actions/workflows/ci.yml) and download `Vault-Stickies-macOS` from the bottom of the page.
+The Mac build is made separately, so a new release may not have it yet. Look in the release before it, or open the newest green [Mac app run](https://github.com/apoorvnema/vault-stickies-desktop/actions/workflows/mac.yml) and download `Vault-Stickies-macOS` from the bottom of the page.
 
 On a Mac, the default notes folder is `~/Documents/Stickies`. Phone pairing, cloud sync and the Obsidian turn-taking work as on Windows.
 
@@ -158,7 +158,9 @@ cd src-tauri; cargo test
 
 ### Releasing
 
-Push a version tag. GitHub Actions then builds the installer, the portable exe, the Mac `.dmg` and the Linux packages, signs the update, and publishes a release with `latest.json`. Installed copies read that file to update themselves.
+Push a version tag. GitHub Actions then builds the installer, the portable exe and the Linux packages, signs the update, and publishes a release with `latest.json`. Installed copies read that file to update themselves.
+
+Mac builds only run when started by hand: Actions › **Mac app** › **Run workflow**. Give it the version to add the `.dmg` to that release, or leave it empty to only test and build a branch.
 
 ```powershell
 git tag v0.2.0
