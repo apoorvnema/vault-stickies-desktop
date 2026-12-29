@@ -33,6 +33,7 @@ pub mod meta;
 pub mod order;
 pub mod peer;
 pub mod rclone;
+pub mod remind;
 pub mod remote;
 pub mod setup;
 pub mod state;

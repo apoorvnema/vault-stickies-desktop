@@ -83,6 +83,13 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
   | Ctrl+N | New note |
   | Ctrl+W | Close sticky |
 
+**Reminders** (like Google Keep)
+- **Set one** on a whole note (the bell on its card, or the sticky's **⋯** menu) or on a single checklist item (put the cursor in it and click the bell in the format bar). Click a reminder to change or remove it.
+- **When it's due**, a small window shows on top with one short sound, and stays until you answer: **Stop**, **Snooze**, or **Done** to tick the item. Opening the note stops it too. A ticked item doesn't remind.
+- **On every device:** each device alerts on its own, also offline, for the reminders in its copy of the notes. An answer is saved in the note, so the other devices stop alerting once they have synced: a computer with built-in sync within about half a minute, a phone in the background later (Android may take 15 minutes or more).
+- **Missed ones** (the computer was off) show at the next start, up to a week late.
+- The app has to be running, in the tray at least: turn on **Start when I sign in**.
+
 **Sync** (with or without Obsidian): the Sync button in the top bar shows when the last sync finished ("Synced 2 min ago"). Click it, or the tray's **Sync now**, to sync right away.
 - **Built-in sync** (Settings → Sync): WebDAV (Nextcloud, Koofr, Synology…) or S3-compatible storage (AWS, Cloudflare R2, MinIO…). No Obsidian needed.
   - **When it syncs:** about 2 s after you edit a note. It also checks for changes from other devices every 30 s, which costs one small request.
@@ -114,12 +121,16 @@ created: 2026-12-17 18:02
 updated: 2026-12-17 18:05
 pinned: true         # only when pinned
 order: 1797516300000 # only when its card was moved by hand
+reminder: 2026-12-30 18:00   # only with a reminder
 tags: [sticky]
 ---
 ```
 
 The board shows the notes with the latest `updated` first. A card moved by hand gets
 an `order` (a time in milliseconds) that puts it between its new neighbors, until its text is edited.
+
+A checklist item's reminder is written after its text: `- [ ] Call mum ⏰ 2026-12-30 18:00`.
+Times are local: 18:00 is 18:00 wherever the device is. Stopping a reminder removes it from the note.
 
 Saving preserves any other frontmatter keys. It also keeps a trailing
 `%% auto-links:start %% … %% auto-links:end %%` block (used for Obsidian links) untouched.

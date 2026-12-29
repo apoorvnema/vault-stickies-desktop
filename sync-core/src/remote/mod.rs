@@ -69,6 +69,15 @@ pub(crate) fn http_err(e: ureq::Error, what: &str) -> crate::error::SyncError {
     }
 }
 
+/// How long a file of `size` bytes may take: images on a slow connection need
+/// more than the usual minute.
+pub(crate) fn transfer_timeout(size: usize) -> std::time::Duration {
+    std::time::Duration::from_secs(60 + size as u64 / 50_000)
+}
+
+/// For downloads, whose size isn't known beforehand.
+pub(crate) const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 pub(crate) fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(15))

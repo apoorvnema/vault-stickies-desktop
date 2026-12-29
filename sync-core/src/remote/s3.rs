@@ -228,6 +228,7 @@ impl Remote for S3Remote {
     fn get(&self, key: &str) -> Result<Vec<u8>> {
         let res = self
             .signed("GET", &self.object_path(key), &[], &[], EMPTY_SHA256)
+            .timeout(super::DOWNLOAD_TIMEOUT)
             .call()
             .map_err(|e| http_err(e, &format!("GET {key}")))?;
         let mut buf = Vec::new();
@@ -243,6 +244,7 @@ impl Remote for S3Remote {
             ("x-amz-meta-mtime", format!("{}", mtime as f64 / 1000.0)),
         ];
         self.signed("PUT", &self.object_path(key), &[], &headers, &sha256_hex(data))
+            .timeout(super::transfer_timeout(data.len()))
             .send_bytes(data)
             .map_err(|e| http_err(e, &format!("PUT {key}")))?;
         self.head(key)?

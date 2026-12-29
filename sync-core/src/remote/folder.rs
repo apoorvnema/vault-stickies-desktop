@@ -3,20 +3,23 @@
 //! desktop's notes using the same engine it uses with a server.
 //!
 //! Layout, unencrypted (peers talk over TLS): `<prefix>/<note>.md` is the
-//! note in the folder itself; every other key (the deletion history, the
+//! note in the folder itself and `<prefix>/attachments/<image>` an image in its
+//! attachments folder; every other key (the deletion history, the
 //! change marker) is kept in a side folder, out of the notes. A note deleted
 //! through the remote goes to the folder's `.trash`, as deleting it in the app
 //! does.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
 use super::{Remote, RemoteEntry};
 use crate::error::{Result, SyncError};
-use crate::local::{is_synced_name, FsStore, LocalStore};
+use crate::local::{is_attachment_name, is_synced_name, is_vault_root, note_files, split_name, FsStore, LocalStore};
 use crate::state::{hash, short, FileState, Gone, SyncState, GONE_KEEP_MS, SEEN_KEEP};
 
 /// In the side folder: the contents the notes had as peers changed them,
@@ -24,7 +27,7 @@ use crate::state::{hash, short, FileState, Gone, SyncState, GONE_KEEP_MS, SEEN_K
 /// own sync with a server passes it to [`crate::sync_with_sibling`], so a
 /// stale copy on the server isn't taken for a new edit. Dot-files aren't listed.
 const HISTORY: &str = ".history.json";
-static HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 
 /// The notes' key prefix a peer uses (`Sticky/Note.md`).
 pub const PEER_PREFIX: &str = "Sticky";
@@ -33,6 +36,12 @@ pub struct FolderRemote {
     notes: PathBuf,
     side: PathBuf,
     prefix: String,
+    /// Notes in subfolders are served too (not when `notes` is a vault's root).
+    deep: bool,
+    /// Content hashes of images by path, with the time and size they had. A
+    /// waiting phone has the folder listed several times a second; photos are
+    /// too large to read each time.
+    hashes: Mutex<HashMap<PathBuf, (i64, u64, String)>>,
 }
 
 fn ms(t: SystemTime) -> i64 {
@@ -47,7 +56,41 @@ fn side_name(key: &str) -> String {
 impl FolderRemote {
     /// `notes` is the notes folder; `side` holds the sync's own files.
     pub fn new(notes: impl Into<PathBuf>, side: impl Into<PathBuf>) -> Self {
-        FolderRemote { notes: notes.into(), side: side.into(), prefix: format!("{PEER_PREFIX}/") }
+        let notes = notes.into();
+        let deep = !is_vault_root(&notes);
+        let r = FolderRemote { notes, side: side.into(), prefix: format!("{PEER_PREFIX}/"), deep, hashes: Mutex::default() };
+        r.adopt_side_files();
+        r
+    }
+
+    /// Versions without subfolders or images kept a phone's `Folder/Note.md` and
+    /// `attachments/Photo.jpg` in the side folder. Puts them where they belong; otherwise the phone would
+    /// take them for deleted here.
+    fn adopt_side_files(&self) {
+        let Ok(rd) = fs::read_dir(&self.side) else { return };
+        for d in rd.flatten() {
+            let Ok(file) = d.file_name().into_string() else { continue };
+            let Ok(key) = percent_encoding::percent_decode_str(&file).decode_utf8() else { continue };
+            let Some(name) = self.note(&key) else { continue };
+            let Ok(data) = fs::read(d.path()) else { continue };
+            let store = FsStore::new(&self.notes);
+            let to = match store.read(name) {
+                Ok(here) if here == data => None,
+                // Images are never edited under the same name; keep the one here.
+                Ok(_) if is_attachment_name(name) => None,
+                // Another note took the name: keep both.
+                Ok(_) => {
+                    let (folder, file) = split_name(name);
+                    let stem = file.strip_suffix(".md").unwrap_or(file);
+                    let free = crate::local::unique_name(&self.notes.join(folder), &format!("{stem} (from phone)"));
+                    Some(if folder.is_empty() { free } else { format!("{folder}/{free}") })
+                }
+                Err(_) => Some(name.to_string()),
+            };
+            if to.map(|to| store.write(&to, &data).is_ok()).unwrap_or(true) {
+                let _ = fs::remove_file(d.path());
+            }
+        }
     }
 
     pub fn notes_dir(&self) -> &Path {
@@ -105,9 +148,9 @@ impl FolderRemote {
         }
     }
 
-    /// The note a key names, if it names one.
+    /// The note or image a key names, if it names one.
     fn note<'a>(&self, key: &'a str) -> Option<&'a str> {
-        key.strip_prefix(&self.prefix).filter(|n| is_synced_name(n))
+        key.strip_prefix(&self.prefix).filter(|n| is_attachment_name(n) || is_synced_name(n) && (self.deep || !n.contains('/')))
     }
 
     fn check_key(key: &str) -> Result<()> {
@@ -117,12 +160,24 @@ impl FolderRemote {
         Ok(())
     }
 
-    fn entry(key: String, path: &Path) -> Option<RemoteEntry> {
+    fn entry(&self, key: String, path: &Path) -> Option<RemoteEntry> {
         let md = fs::metadata(path).ok().filter(|m| m.is_file())?;
+        let (mtime, size) = (md.modified().map(ms).unwrap_or(0), md.len());
+        let image = self.note(&key).is_some_and(is_attachment_name);
+        if image {
+            let known = self.hashes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, _, etag)) = known.get(path).filter(|(t, s, _)| (*t, *s) == (mtime, size)) {
+                return Some(RemoteEntry { key, size, mtime, etag: Some(etag.clone()) });
+            }
+        }
         let data = fs::read(path).ok()?;
         // A content hash: tells versions apart even within the same second.
         let etag = Sha256::digest(&data).iter().take(16).map(|b| format!("{b:02x}")).collect::<String>();
-        Some(RemoteEntry { key, size: md.len(), mtime: md.modified().map(ms).unwrap_or(0), etag: Some(etag) })
+        // One changed a moment ago may still be being written: read it again next time.
+        if image && data.len() as u64 == size && mtime < crate::engine::now_ms() - 2_000 {
+            self.hashes.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (mtime, size, etag.clone()));
+        }
+        Some(RemoteEntry { key, size, mtime, etag: Some(etag) })
     }
 
     fn path(&self, key: &str) -> PathBuf {
@@ -135,29 +190,29 @@ impl FolderRemote {
     /// Everything, for listing and for change tokens.
     fn all(&self) -> Result<Vec<RemoteEntry>> {
         let mut out = Vec::new();
-        for (dir, notes) in [(&self.notes, true), (&self.side, false)] {
-            let rd = match fs::read_dir(dir) {
-                Ok(rd) => rd,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            for d in rd.flatten() {
-                let Ok(name) = d.file_name().into_string() else { continue };
-                let key = if notes {
-                    if !is_synced_name(&name) {
+        for (name, _) in note_files(&self.notes)? {
+            if let Some(e) = self.entry(format!("{}{name}", self.prefix), &self.notes.join(&name)) {
+                out.push(e);
+            }
+        }
+        match fs::read_dir(&self.side) {
+            Ok(rd) => {
+                for d in rd.flatten() {
+                    let Ok(name) = d.file_name().into_string() else { continue };
+                    let Ok(key) = percent_encoding::percent_decode_str(&name).decode_utf8() else { continue };
+                    if name.starts_with('.') {
                         continue;
                     }
-                    format!("{}{name}", self.prefix)
-                } else {
-                    match percent_encoding::percent_decode_str(&name).decode_utf8() {
-                        Ok(k) if !name.starts_with('.') => k.into_owned(),
-                        _ => continue,
+                    if let Some(e) = self.entry(key.into_owned(), &d.path()) {
+                        out.push(e);
                     }
-                };
-                if let Some(e) = Self::entry(key, &d.path()) {
-                    out.push(e);
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        for a in FsStore::new(&self.notes).attachments()? {
+            out.extend(self.entry(format!("{}{}", self.prefix, a.name), &self.notes.join(&a.name)));
         }
         out.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(out)
@@ -196,7 +251,7 @@ impl Remote for FolderRemote {
 
     fn stat(&self, key: &str) -> Result<Option<RemoteEntry>> {
         Self::check_key(key)?;
-        Ok(Self::entry(key.to_string(), &self.path(key)))
+        Ok(self.entry(key.to_string(), &self.path(key)))
     }
 
     fn get(&self, key: &str) -> Result<Vec<u8>> {
@@ -238,7 +293,7 @@ impl Remote for FolderRemote {
                 let _ = f.set_modified(UNIX_EPOCH + Duration::from_millis(mtime as u64));
             }
         }
-        Self::entry(key.to_string(), &path).ok_or_else(|| SyncError::Other(format!("could not write {key}")))
+        self.entry(key.to_string(), &path).ok_or_else(|| SyncError::Other(format!("could not write {key}")))
     }
 
     fn delete(&self, key: &str) -> Result<()> {
@@ -311,6 +366,43 @@ mod tests {
     }
 
     #[test]
+    fn images_go_to_the_attachments_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (desk, side, phone) = (tmp.path().join("Sticky"), tmp.path().join("side"), tmp.path().join("phone"));
+        // An older desktop kept a phone's photo in the side folder.
+        fs::create_dir_all(&side).unwrap();
+        fs::write(side.join("Sticky%2Fattachments%2FOld.jpg"), b"old").unwrap();
+        let remote = FolderRemote::new(&desk, &side);
+        assert_eq!(fs::read(desk.join("attachments/Old.jpg")).unwrap(), b"old");
+        assert!(!side.join("Sticky%2Fattachments%2FOld.jpg").exists());
+
+        let local = FsStore::new(&phone);
+        local.write("attachments/P.jpg", b"photo").unwrap();
+        let cfg = SyncConfig::new(PEER_PREFIX, "", "Phone", "peer:test");
+        let mut st = SyncState::default();
+        let r = sync(&local, &remote, &cfg, &mut st).unwrap();
+        assert_eq!((r.uploaded, r.downloaded), (vec!["attachments/P.jpg".to_string()], vec!["attachments/Old.jpg".to_string()]));
+        assert_eq!(fs::read(desk.join("attachments/P.jpg")).unwrap(), b"photo");
+        assert!(!crate::remote_changed(&remote, &cfg, &st).unwrap());
+
+        // A changed image is noticed, although hashes of images are remembered.
+        let old = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let set = |data: &[u8], t| {
+            fs::write(desk.join("attachments/P.jpg"), data).unwrap();
+            fs::File::options().write(true).open(desk.join("attachments/P.jpg")).unwrap().set_modified(t).unwrap();
+        };
+        set(b"one", old);
+        let t = remote.change_token().unwrap();
+        assert_eq!(remote.hashes.lock().unwrap().len(), 1);
+        assert_eq!(remote.change_token().unwrap(), t);
+        set(b"two", old + Duration::from_secs(5));
+        assert_ne!(remote.change_token().unwrap(), t);
+
+        remote.delete("Sticky/attachments/P.jpg").unwrap();
+        assert!(desk.join(".trash/attachments/P.jpg").exists());
+    }
+
+    #[test]
     fn keys_cannot_leave_the_folders() {
         let tmp = tempfile::tempdir().unwrap();
         let remote = FolderRemote::new(tmp.path().join("n"), tmp.path().join("s"));
@@ -319,9 +411,38 @@ mod tests {
             assert!(remote.put(k, b"x", 0).is_err(), "{k}");
         }
         // Odd but harmless keys land in the side folder, encoded.
-        remote.put("Sticky/sub/x.md", b"x", 0).unwrap();
-        assert!(tmp.path().join("s").join("Sticky%2Fsub%2Fx.md").exists());
-        assert_eq!(remote.get("Sticky/sub/x.md").unwrap(), b"x");
+        remote.put("Sticky/.sub/x.md", b"x", 0).unwrap();
+        assert!(tmp.path().join("s").join("Sticky%2F.sub%2Fx.md").exists());
+        assert_eq!(remote.get("Sticky/.sub/x.md").unwrap(), b"x");
+    }
+
+    #[test]
+    fn serves_notes_in_subfolders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (notes, side) = (tmp.path().join("n"), tmp.path().join("s"));
+        // Left in the side folder by a version without subfolders.
+        fs::create_dir_all(&side).unwrap();
+        fs::create_dir_all(notes.join("P")).unwrap();
+        fs::write(side.join("Sticky%2FP%2Fold.md"), "old").unwrap();
+        fs::write(side.join("Sticky%2FP%2Ftaken.md"), "phone's").unwrap();
+        fs::write(notes.join("P/taken.md"), "desk's").unwrap();
+        let r = FolderRemote::new(&notes, &side);
+        assert_eq!(fs::read_to_string(notes.join("P/old.md")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(notes.join("P/taken.md")).unwrap(), "desk's");
+        assert_eq!(fs::read_to_string(notes.join("P/taken (from phone).md")).unwrap(), "phone's");
+
+        r.put("Sticky/Q/x.md", b"x", 0).unwrap();
+        assert_eq!(fs::read_to_string(notes.join("Q/x.md")).unwrap(), "x");
+        let keys: Vec<_> = r.list("").unwrap().into_iter().map(|e| e.key).collect();
+        assert_eq!(keys, vec!["Sticky/P/old.md", "Sticky/P/taken (from phone).md", "Sticky/P/taken.md", "Sticky/Q/x.md"]);
+        r.delete("Sticky/Q/x.md").unwrap();
+        assert!(notes.join(".trash/Q/x.md").exists());
+        assert!(!notes.join("Q").exists());
+
+        // A vault's own root: the rest of the vault stays out of it.
+        fs::create_dir_all(notes.join(".obsidian")).unwrap();
+        let r = FolderRemote::new(&notes, &side);
+        assert!(r.list("").unwrap().is_empty());
     }
 
     #[test]

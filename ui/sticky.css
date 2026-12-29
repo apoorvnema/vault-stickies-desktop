@@ -31,7 +31,7 @@ body.pinned #pin { opacity: .9; }
 body.pinned #pin svg { fill: currentColor; }
 
 /* Rolled up: only the title bar is left */
-body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: none !important; }
+body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu, body.collapsed .noterem { display: none !important; }
 
 /* Editor: one div per Markdown line */
 #editor {
@@ -73,6 +73,11 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: non
 #editor .ln.link .lx svg { width: 12px; height: 12px; }
 #editor .ln.hr { padding: 6px 0; user-select: none; }
 #editor .ln.hr hr { border: 0; border-top: 1px solid currentColor; opacity: .25; margin: 0; }
+
+/* Reminders: the note's own under the bar, an item's after its text */
+.noterem { flex: none; padding: 8px 14px 0; }
+.rem { cursor: pointer; }
+#remind { max-height: calc(100% - 34px); overflow-y: auto; }
 
 /* Raw Markdown mode */
 #src {

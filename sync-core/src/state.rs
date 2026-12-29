@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::Result;
+use crate::local::{is_attachment_name, is_synced_name};
 
 /// Notes larger than this keep no base text (they still sync, but a
 /// conflicting edit makes a conflict copy instead of a merge).
@@ -68,6 +69,22 @@ pub struct SyncState {
     /// deleted while syncing one way isn't brought back by the other.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gone: BTreeMap<String, Gone>,
+    /// Only the notes folder's top level took part in the last sync.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat: bool,
+    /// Images took part in the last sync.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub images: bool,
+}
+
+impl SyncState {
+    /// True for a remote note or image the last sync took part in.
+    pub(crate) fn covers(&self, name: &str) -> bool {
+        if is_attachment_name(name) {
+            return self.images;
+        }
+        is_synced_name(name) && !(self.flat && name.contains('/'))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

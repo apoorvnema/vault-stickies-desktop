@@ -50,8 +50,7 @@ body.board { background: var(--page); overflow-y: auto; }
 .card .acts { display: flex; opacity: 0; transition: opacity .15s; }
 .card:hover .acts, .card:focus-within .acts { opacity: 1; }
 /* The buttons take the date's place, so it needn't share the line with them. */
-.card:not(.trashed) .acts { position: absolute; right: 6px; bottom: 6px; }
-.card:not(.trashed):hover .when, .card:not(.trashed):focus-within .when { visibility: hidden; }
+.card:not(.trashed) .acts { position: absolute; right: 6px; bottom: 2px; background: var(--paper); }
 .card .acts button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; opacity: .75; }
 .card .acts button:hover { background: var(--note-hover); opacity: 1; }
 .card .acts svg { width: 17px; height: 17px; }
@@ -107,6 +106,10 @@ body[data-view="trash"] .composer, body[data-view="trash"] .sec { display: none 
 .toast button:hover { background: rgba(255,255,255,.1); }
 
 .empty { text-align: center; color: var(--muted); margin-top: 80px; font-size: 16px; }
+
+/* Reminder dialog */
+#remind { width: 300px; padding: 14px 12px 10px; }
+.card footer .rem { margin-right: 8px; }
 
 /* Settings dialog */
 dialog { border: 0; border-radius: 14px; padding: 0; width: min(520px, 92vw); background: var(--page); color: var(--ink); box-shadow: 0 10px 40px rgba(0,0,0,.35); }
