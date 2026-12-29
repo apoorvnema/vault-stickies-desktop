@@ -18,6 +18,7 @@
 
   <div id="menu" class="menu" hidden>
     <div id="sw"></div>
+    <button id="mRemind" class="mi"><span class="ic" data-i="bell"></span>Remind me of this note…</button>
     <button id="mList" class="mi"><span class="ic" data-i="list"></span>Notes list</button>
     <button id="mDel" class="mi"><span class="ic" data-i="trash"></span><span id="mDelTxt">Delete note</span></button>
   </div>
@@ -30,6 +31,8 @@
     <button id="dToday" class="dtoday" title="Go to today">Today</button>
   </div>
   <div id="cal" class="cal" hidden></div>
+  <div id="remind" class="menu" hidden></div>
+  <div id="noteRem" class="noterem" hidden></div>
 
   <div id="editor" class="md content" contenteditable="true" spellcheck="true"></div>
   <textarea id="src" class="content" hidden spellcheck="false" placeholder="Write Markdown…"></textarea>
@@ -42,11 +45,13 @@
     <button data-cmd="mark" title="Highlight (Ctrl+H)"><mark>H</mark></button>
     <button data-kind="bul" title="Bulleted list"><span class="ic" data-i="list"></span></button>
     <button data-kind="task" title="Checklist (Ctrl+L)"><span class="ic" data-i="check"></span></button>
+    <button data-remind title="Remind me of this item (or of the note)"><span class="ic" data-i="bell"></span></button>
     <span class="fsp"></span>
     <button id="srcBtn" title="Markdown source (Ctrl+M)"><span class="ic" data-i="code"></span></button>
   </div>
 
   <script src="common.js?v=20261229130000"></script>
+  <script src="remind.js?v=20261229130000"></script>
   <script src="sticky.js?v=20261229130000"></script>
 </body>
 </html>

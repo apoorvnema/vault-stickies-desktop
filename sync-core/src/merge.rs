@@ -3,7 +3,7 @@
 //! item by item for checklists, otherwise line by line. A body conflict returns
 //! `None`: the caller keeps both versions.
 
-use crate::checklist;
+use crate::{checklist, remind};
 
 /// Splits `---\n...\n---\n` frontmatter from the body. No frontmatter gives
 /// an empty list.
@@ -40,6 +40,17 @@ fn updated(blocks: &[(String, String)]) -> String {
     get(blocks, "updated").map(|l| l.split_once(':').map(|x| x.1).unwrap_or("").trim().to_string()).unwrap_or_default()
 }
 
+/// A whole note's reminder changed on both sides, merged like an item's.
+/// `None` when one of them can't be read as a time.
+fn reminder_line(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> Option<String> {
+    let at = |line: Option<&str>| match line {
+        Some(l) => l.split_once(':').and_then(|(_, v)| remind::parse_time(v)).map(Some),
+        None => Some(None),
+    };
+    let at = remind::merge(at(base).flatten(), at(ours)?, at(theirs)?)?;
+    Some(format!("{}: {}\n", remind::KEY, remind::format_time(at)))
+}
+
 fn merge_frontmatter(
     base: &[(String, String)],
     ours: &[(String, String)],
@@ -61,6 +72,9 @@ fn merge_frontmatter(
             t
         } else if t == b {
             o
+        } else if let Some(at) = (k == remind::KEY).then(|| reminder_line(b, o, t)).flatten() {
+            out.push((k.to_string(), at));
+            continue;
         } else if theirs_wins {
             t
         } else {
@@ -251,6 +265,57 @@ mod tests {
         let ours = "# Shop\n- [ ] eggs\n- [x] milk\n\nCall mum\n";
         let theirs = "# Shop\n- [ ] milk\n- [x] eggs\n\nCall mum\n";
         assert_eq!(merge_note(base, ours, theirs).unwrap(), "# Shop\n- [x] eggs\n- [x] milk\n\nCall mum\n");
+    }
+
+    const TIMED: &str = "- [ ] one\n- [ ] two ⏰ 2026-12-30 18:00\n- [ ] three\n";
+
+    #[test]
+    fn stopping_a_reminder_merges_with_a_tick_and_a_move() {
+        let stopped = "- [ ] one\n- [ ] two\n- [ ] three\n";
+        let ticked = "- [ ] two ⏰ 2026-12-30 18:00\n- [ ] three\n- [x] one\n";
+        for m in [merge_note(TIMED, stopped, ticked).unwrap(), merge_note(TIMED, ticked, stopped).unwrap()] {
+            assert_eq!(m, "- [ ] two\n- [ ] three\n- [x] one\n");
+        }
+        // The item itself is moved and ticked on the other device.
+        let moved = "- [ ] one\n- [ ] three\n- [x] two ⏰ 2026-12-30 18:00\n";
+        for m in [merge_note(TIMED, stopped, moved).unwrap(), merge_note(TIMED, moved, stopped).unwrap()] {
+            assert_eq!(m, "- [ ] one\n- [ ] three\n- [x] two\n");
+        }
+    }
+
+    #[test]
+    fn a_reminder_changed_on_both_sides_rings_at_the_later_time() {
+        let at = |t: &str| TIMED.replace("18:00", t);
+        let stopped = TIMED.replace(" ⏰ 2026-12-30 18:00", "");
+        for (a, b, want) in [(at("18:10"), at("19:00"), at("19:00")), (stopped.clone(), at("18:10"), at("18:10")), (stopped.clone(), stopped.clone(), stopped)] {
+            assert_eq!(merge_note(TIMED, &a, &b).unwrap(), want);
+            assert_eq!(merge_note(TIMED, &b, &a).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn deleting_an_item_beats_stopping_its_reminder() {
+        let deleted = "- [ ] one\n- [ ] three\n";
+        for other in [TIMED.replace(" ⏰ 2026-12-30 18:00", ""), TIMED.replace("18:00", "18:10")] {
+            assert_eq!(merge_note(TIMED, deleted, &other).as_deref(), Some(deleted));
+            assert_eq!(merge_note(TIMED, &other, deleted).as_deref(), Some(deleted));
+        }
+        // A reminder just set on the item is a new wish, so that isn't dropped silently.
+        assert_eq!(merge_note(LIST, &LIST.replace("- [ ] two\n", ""), &LIST.replace("two", "two ⏰ 2026-12-30 18:00")), None);
+    }
+
+    #[test]
+    fn a_notes_reminder_merges_like_an_items() {
+        let with = |r: &str, updated: &str| note("yellow", updated, "a\n").replace("tags:", &format!("{r}tags:"));
+        let base = with("reminder: 2026-12-30 18:00\n", "1");
+        let snoozed = with("reminder: 2026-12-30T18:10:00\n", "2");
+        let stopped = with("", "3");
+        for m in [merge_note(&base, &snoozed, &stopped).unwrap(), merge_note(&base, &stopped, &snoozed).unwrap()] {
+            assert!(m.contains("\nreminder: 2026-12-30 18:10\n"), "{m}");
+        }
+        let recolored = with("reminder: 2026-12-30 18:00\n", "4").replace("yellow", "blue");
+        let m = merge_note(&base, &stopped, &recolored).unwrap();
+        assert!(!m.contains("reminder") && m.contains("color: blue"), "{m}");
     }
 
     /// Random edits of a list on two sides: whatever merges keeps every tick,

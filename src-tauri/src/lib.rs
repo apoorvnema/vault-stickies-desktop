@@ -27,9 +27,11 @@ mod linux_theme;
 #[cfg(target_os = "macos")]
 mod mac_panel;
 mod phones;
+mod remind;
 use vault_stickies_sync::{
     local::{is_synced_name, is_vault_root, note_files},
     merge::merge_body,
+    remind::strip as strip_reminder,
     turns,
 };
 
@@ -119,6 +121,7 @@ struct AppState {
     previews: Mutex<HashMap<String, Preview>>,
     cloud: Mutex<Option<cloud::CloudSync>>,
     phones: Mutex<Option<std::sync::Arc<phones::Phones>>>,
+    reminders: remind::Reminders,
 }
 
 impl AppState {
@@ -213,8 +216,10 @@ struct Note {
     modified: u64,
     open: bool,
     pinned: bool,
-    /// A journal's days, newest first. The journal's own text, color and pin
-    /// are those of its latest day.
+    /// When to remind of the whole note.
+    reminder: Option<String>,
+    /// A journal's days, newest first. The journal's own text, color, pin and
+    /// reminder are those of its latest day.
     #[serde(skip_serializing_if = "Option::is_none")]
     pages: Option<Vec<Page>>,
 }
@@ -347,6 +352,7 @@ fn title_of(body: &str, fallback: &str) -> String {
         for p in ["[ ] ", "[x] ", "[X] "] {
             t = t.strip_prefix(p).unwrap_or(t);
         }
+        let t = strip_reminder(t);
         let t = t.replace("**", "").replace("~~", "").replace("==", "");
         let t = t.trim();
         if !t.is_empty() {
@@ -379,6 +385,7 @@ fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
         pages: None,
         pinned: is_pinned(&p.fm),
         title: title_of(&p.body, folders::file_of(id)),
+        reminder: fm_get(&p.fm, vault_stickies_sync::remind::KEY).filter(|r| !r.is_empty()),
         updated: fm_get(&p.fm, "updated").unwrap_or_default(),
         body: p.body,
         color,
@@ -692,6 +699,7 @@ fn start_watcher(app: &AppHandle) {
                 handle.state::<AppState>().cloud_trigger(cloud::Trigger::LocalChange);
             }
             apply_on_top(&handle);
+            handle.state::<AppState>().reminders.notes_changed();
             let _ = handle.emit("notes-changed", ());
         }
     });
@@ -727,6 +735,7 @@ fn gather_journals(dir: &Path, notes: &mut Vec<Note>, open: &[String]) {
             // An empty journal was just made: first on the board.
             modified: days.iter().map(|(_, n)| n.modified).max().unwrap_or(u64::MAX >> 11),
             open: open.contains(&id),
+            reminder: latest.as_ref().and_then(|n| n.reminder.clone()),
             pinned: latest.is_some_and(|n| n.pinned),
             pages: Some(days.into_iter().map(|(date, n)| Page { date, body: n.body, color: n.color }).collect()),
             id,
@@ -818,16 +827,17 @@ fn journal_info(st: tauri::State<AppState>, id: String) -> JournalInfo {
     }
 }
 
+/// Every note file, in all projects, with each journal page as its own note.
+fn all_notes(dir: &PathBuf, open: &[String]) -> Vec<Note> {
+    note_files(dir).unwrap_or_default().iter().filter_map(|(name, _)| read_note(dir, name, open)).collect()
+}
+
 // Reads files: runs off the main thread so the window stays responsive.
 #[tauri::command(async)]
 fn list_notes(st: tauri::State<AppState>) -> Vec<Note> {
     let dir = st.folder();
     let open = st.open_ids();
-    let mut notes: Vec<Note> = note_files(&dir)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|(name, _)| read_note(&dir, name, &open))
-        .collect();
+    let mut notes = all_notes(&dir, &open);
     gather_journals(&dir, &mut notes, &open);
     // Manually ordered notes keep their place; notes not yet ordered (new ones)
     // come first, newest first, like Keep.
@@ -1416,6 +1426,7 @@ fn set_settings(
     }
     st.persist();
     if changed {
+        st.reminders.notes_changed();
         st.cloud_trigger(cloud::Trigger::Now);
         if let Some(p) = st.phones() {
             p.restart(&st.folder());
@@ -1587,6 +1598,7 @@ impl cloud::Host for AppHost {
 
     fn notes_changed(&self) {
         apply_on_top(&self.app);
+        self.app.state::<AppState>().reminders.notes_changed();
         let _ = self.app.emit("notes-changed", ());
     }
 }
@@ -1828,6 +1840,12 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         }
         return;
     }
+    if label == remind::WINDOW {
+        if let WindowEvent::CloseRequested { .. } = event {
+            app.state::<AppState>().reminders.closed();
+        }
+        return;
+    }
     if !label.starts_with("sticky-") {
         return;
     }
@@ -1930,6 +1948,7 @@ pub fn run() {
                 previews: Mutex::new(previews),
                 cloud: Mutex::new(None),
                 phones: Mutex::new(None),
+                reminders: remind::Reminders::default(),
             });
             // The sync worker idles until built-in sync is set up.
             let worker = cloud::CloudSync::start(std::sync::Arc::new(AppHost { app: app.handle().clone() }));
@@ -1957,6 +1976,7 @@ pub fn run() {
             let _ = fs::create_dir_all(app.state::<AppState>().folder());
             purge_old_trash(&app.state::<AppState>());
             start_watcher(&handle);
+            remind::start(&handle);
             let dir = app.state::<AppState>().folder();
             for id in reopen {
                 if dir.join(&id).exists() {
@@ -2025,6 +2045,10 @@ pub fn run() {
             show_notes_list,
             set_order,
             set_pinned,
+            remind::set_reminder,
+            remind::due_reminders,
+            remind::answer_reminder,
+            remind::fit_reminders,
             start_drag,
             set_collapsed,
             list_trash,
@@ -2092,6 +2116,7 @@ mod tests {
     fn titles_skip_markdown() {
         assert_eq!(title_of("\n**LHR**\nmore", "x.md"), "LHR");
         assert_eq!(title_of("- [ ] buy milk", "x.md"), "buy milk");
+        assert_eq!(title_of("- [ ] buy milk ⏰ 2026-12-30 18:00", "x.md"), "buy milk");
         assert_eq!(title_of("", "Note.md"), "Note");
         assert_eq!(safe_name("a/b: c?"), "ab c");
     }

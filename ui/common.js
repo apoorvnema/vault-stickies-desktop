@@ -33,6 +33,7 @@ const ICON = {
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
   restore: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></svg>',
+  bell: '<svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0"/></svg>',
   code: '<svg viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>',
   min: '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
   expand: '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
@@ -194,7 +195,7 @@ function render(body) {
     if ((m = ln.match(/^(\s*)[-*+] \[( |x|X)\] ?(.*)$/))) {
       openList("ul");
       const done = m[2] !== " ";
-      html += `<li class="task${done ? " done" : ""}" data-line="${i}" style="margin-left:${m[1].length * 6}px"><span class="cb"></span><span class="tx">${inline(m[3])}</span></li>`;
+      html += `<li class="task${done ? " done" : ""}" data-line="${i}" style="margin-left:${m[1].length * 6}px"><span class="cb"></span><span class="tx">${withChip(m[3], inline)}</span></li>`;
       return;
     }
     if ((m = ln.match(/^(\s*)[-*+] (.*)$/))) {

@@ -154,6 +154,10 @@ body[data-view="trash"] .composer, body[data-view="trash"] .sec { display: none 
   .md code { background: rgba(255,255,255,.1); }
 }
 
+/* Reminder dialog */
+#remind { width: 300px; padding: 14px 12px 10px; }
+.card footer .rem { margin-right: 8px; }
+
 /* Settings dialog */
 dialog { border: 0; border-radius: 14px; padding: 0; width: min(520px, 92vw); background: var(--page); color: var(--ink); box-shadow: 0 10px 40px rgba(0,0,0,.35); }
 dialog::backdrop { background: rgba(0,0,0,.35); }
