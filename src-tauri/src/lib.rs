@@ -38,6 +38,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 const AL_START: &str = "%% auto-links:start %%";
@@ -935,6 +936,38 @@ fn save_note(
     Ok(saved)
 }
 
+// ---------------------------------------------------------------- sharing
+
+/// The name a note is shared under: its title, else its file name.
+fn share_name(body: &str, id: &str) -> String {
+    let t = safe_name(&title_of(body, "")).split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}.md", if t.is_empty() { stem(id) } else { &t })
+}
+
+/// Asks where to save a copy of the note's text, without the app's own details
+/// (frontmatter and auto-links). Returns whether it was saved.
+// Async: the dialog must not block the main thread.
+#[tauri::command]
+async fn save_as(window: WebviewWindow, id: String, body: String) -> Result<bool, String> {
+    let picked = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("Markdown", &["md"])
+        .set_file_name(share_name(&body, &id))
+        .blocking_save_file();
+    let Some(file) = picked else { return Ok(false) };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    fs::write(&path, format!("{}\n", body.trim_matches('\n').trim_end())).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Shows the note's file in the system's file manager.
+#[tauri::command(async)]
+fn show_in_folder(app: AppHandle, st: tauri::State<AppState>, id: String) -> Result<(), String> {
+    app.opener().reveal_item_in_dir(st.folder().join(id)).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------- trash
 
 const TRASH_DAYS: u64 = 30;
@@ -1766,6 +1799,7 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
@@ -1883,6 +1917,8 @@ pub fn run() {
             new_sticky,
             show_notes_list,
             set_order,
+            save_as,
+            show_in_folder,
             set_pinned,
             start_drag,
             set_collapsed,
@@ -2111,5 +2147,11 @@ mod tests {
         write_note(&dir, "C.md", "new text", None, Some(&base("text"))).unwrap();
         assert!(!text("C.md").contains("order: "));
         assert_eq!(shown()[0], "C.md");
+    }
+
+    #[test]
+    fn shared_notes_are_named_after_their_title() {
+        assert_eq!(share_name("# Trip # Goa?\ntext", "Sticky 1.md"), "Trip Goa.md");
+        assert_eq!(share_name("", "Sticky 1.md"), "Sticky 1.md");
     }
 }

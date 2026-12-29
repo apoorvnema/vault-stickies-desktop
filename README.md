@@ -58,6 +58,7 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 - Pin notes to a Pinned section. Drag cards to reorder, or drag one between sections to pin or unpin it.
 - A note you edit jumps back to the top, like Keep. The order is the same on every device.
 - Link-only lines show as preview cards (title, description, image).
+- Share a note from its card or a sticky's **⋯** menu: **Copy as Markdown**, **Save as .md…** or **Show in folder**. Only the note's text is shared, without the frontmatter.
 - Trash: deleted notes can be restored. After 30 days they move to the system's own trash (the Recycle Bin on Windows).
 
 **Desktop stickies** (like Microsoft Sticky Notes)

@@ -113,6 +113,7 @@ body.editing .fmt { display: flex; }
   position: absolute; top: 34px; left: 0; right: 0; z-index: 3;
   background: var(--bar); padding: 10px 10px 6px;
   box-shadow: 0 6px 14px rgba(0,0,0,.18);
+  max-height: calc(100vh - 34px); overflow-y: auto; /* small stickies */
 }
 .menu .swatches { justify-content: space-between; margin-bottom: 8px; }
 .menu .swatch { width: 28px; height: 28px; border-radius: 6px; }

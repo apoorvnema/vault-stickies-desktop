@@ -49,6 +49,9 @@ body.board { background: var(--page); overflow-y: auto; }
 .card .when { flex: 1; font-size: 11.5px; opacity: .55; }
 .card .acts { display: flex; opacity: 0; transition: opacity .15s; }
 .card:hover .acts, .card:focus-within .acts { opacity: 1; }
+/* The buttons take the date's place, so it needn't share the line with them. */
+.card:not(.trashed) .acts { position: absolute; right: 6px; bottom: 6px; }
+.card:not(.trashed):hover .when, .card:not(.trashed):focus-within .when { visibility: hidden; }
 .card .acts button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; opacity: .75; }
 .card .acts button:hover { background: var(--note-hover); opacity: 1; }
 .card .acts svg { width: 17px; height: 17px; }
@@ -78,6 +81,10 @@ body.board { background: var(--page); overflow-y: auto; }
 body.is-dragging #pinned:empty { display: block; min-height: 70px; margin: 0 24px 14px; border: 2px dashed var(--line); border-radius: 10px; }
 body.is-dragging #hPinned { display: block; }
 .card .pal { position: absolute; left: 8px; bottom: 40px; z-index: 2; padding: 8px; border-radius: 10px; background: var(--page); box-shadow: 0 2px 12px rgba(0,0,0,.25); }
+
+.card .pal.share { left: auto; right: 8px; padding: 6px; }
+.pal.share button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 6px; font-size: 14px; color: var(--ink); white-space: nowrap; }
+.pal.share button:hover { background: var(--page-2); }
 
 .tabs { display: flex; gap: 4px; }
 .tab { padding: 7px 14px; border-radius: 20px; font-size: 14px; font-weight: 500; color: var(--muted); }

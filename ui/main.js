@@ -211,6 +211,7 @@ function card(n) {
       <span class="acts">
         <button data-a="open" title="Put on desktop">${ICON.pop}</button>
         <button data-a="color" title="Background color">${ICON.palette}</button>
+        <button data-a="share" title="Share">${ICON.share}</button>
         <button data-a="del" title="Delete note">${ICON.trash}</button>
       </span>
     </footer>`;
@@ -273,6 +274,9 @@ function card(n) {
     } else if (action === "color") {
       e.stopPropagation();
       togglePalette(el, n);
+    } else if (action === "share") {
+      e.stopPropagation();
+      toggleShare(el, n);
     } else if (action === "del") {
       e.stopPropagation();
       const tid = await invoke("delete_note", { id: n.id });
@@ -335,12 +339,40 @@ async function finishDrag() {
   draw();
 }
 
-function togglePalette(el, n) {
-  const open = $(".pal", el);
+/** Opens a small popup on a card, or closes it when it is open already. */
+function popup(el, kind) {
+  const open = $(`.pal.${kind}`, el);
   document.querySelectorAll(".pal").forEach((p) => p.remove());
-  if (open) return;
+  if (open) return null;
   const pal = document.createElement("div");
-  pal.className = "pal";
+  pal.className = `pal ${kind}`;
+  pal.addEventListener("click", (e) => e.stopPropagation());
+  el.appendChild(pal);
+  return pal;
+}
+
+function toggleShare(el, n) {
+  const pal = popup(el, "share");
+  if (!pal) return;
+  for (const s of SHARE) {
+    const b = document.createElement("button");
+    b.innerHTML = `${ICON[s.icon]}<span>${s.label}</span>`;
+    b.addEventListener("click", async () => {
+      pal.remove();
+      try {
+        await s.run(n);
+        if (s.done) toast(s.done);
+      } catch (err) {
+        toast(String(err));
+      }
+    });
+    pal.appendChild(b);
+  }
+}
+
+function togglePalette(el, n) {
+  const pal = popup(el, "colors");
+  if (!pal) return;
   pal.appendChild(
     swatches(n.color, async (c) => {
       pal.remove();
@@ -350,8 +382,6 @@ function togglePalette(el, n) {
       await invoke("save_note", { id: n.id, body: n.body, color: c, base });
     })
   );
-  pal.addEventListener("click", (e) => e.stopPropagation());
-  el.appendChild(pal);
 }
 document.addEventListener("click", () => document.querySelectorAll(".pal").forEach((p) => p.remove()));
 
