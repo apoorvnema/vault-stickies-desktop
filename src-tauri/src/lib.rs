@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, RunEvent, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -62,6 +62,8 @@ struct Geom {
 struct Settings {
     folder: String,
     on_top: bool,
+    /// "light" or "dark"; anything else follows the system.
+    theme: String,
     /// Notes that were open as stickies when the app last ran.
     open: Vec<String>,
     /// Last position and size of each sticky, by note file name.
@@ -79,11 +81,23 @@ impl Default for Settings {
         Self {
             folder: default_folder(),
             on_top: true,
+            theme: "system".into(),
             open: vec![],
             geoms: HashMap::new(),
             order: vec![],
             cloud: cloud::CloudSettings::default(),
             phones: phones::PhoneSettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// The theme picked in Settings; `None` follows the system.
+    fn theme(&self) -> Option<Theme> {
+        match self.theme.as_str() {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
         }
     }
 }
@@ -283,6 +297,17 @@ fn apply_on_top(app: &AppHandle) {
     }
 }
 
+/// Applies the picked theme to what the system draws: title bars and menus.
+/// The pages follow it by themselves (`ui/theme.js`).
+fn apply_theme(app: &AppHandle) {
+    let theme = app.state::<AppState>().settings.lock().unwrap().theme();
+    app.set_theme(theme);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app.run_on_main_thread(move || linux_theme::apply(theme));
+    }
+}
+
 fn title_of(body: &str, fallback: &str) -> String {
     for line in body.lines() {
         let mut t = line.trim().trim_start_matches(|c: char| "#->* ".contains(c));
@@ -398,14 +423,15 @@ fn open_sticky_window(app: &AppHandle, id: &str) -> Result<(), String> {
     }
     let label = format!("sticky-{}", NEXT_LABEL.fetch_add(1, Ordering::SeqCst));
     st.labels.lock().unwrap().insert(label.clone(), id.to_string());
-    let (geom, on_top) = {
+    let (geom, on_top, theme) = {
         let s = st.settings.lock().unwrap();
-        (s.geoms.get(id).cloned(), s.on_top)
+        (s.geoms.get(id).cloned(), s.on_top, s.theme())
     };
     let on_top = on_top || note_pinned(&st.folder(), id);
     let mut b = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("sticky.html".into()))
         .title(id.trim_end_matches(".md"))
         .decorations(false)
+        .theme(theme)
         .always_on_top(on_top)
         .skip_taskbar(true)
         .disable_drag_drop_handler() // let text be dragged inside the editor
@@ -1170,7 +1196,14 @@ fn show_notes_list(app: AppHandle) {
 struct SettingsOut {
     folder: String,
     on_top: bool,
+    theme: String,
     autostart: bool,
+}
+
+/// "system", "light" or "dark".
+#[tauri::command]
+fn get_theme(st: tauri::State<AppState>) -> String {
+    st.settings.lock().unwrap().theme.clone()
 }
 
 #[tauri::command]
@@ -1179,6 +1212,7 @@ fn get_settings(app: AppHandle, st: tauri::State<AppState>) -> SettingsOut {
     SettingsOut {
         folder: s.folder.clone(),
         on_top: s.on_top,
+        theme: s.theme.clone(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
     }
 }
@@ -1189,23 +1223,30 @@ fn set_settings(
     st: tauri::State<AppState>,
     folder: String,
     on_top: bool,
+    theme: String,
     autostart: bool,
 ) -> Result<(), String> {
     let folder = folder.trim().to_string();
     if !PathBuf::from(&folder).is_dir() {
         return Err("That folder doesn't exist.".into());
     }
-    let changed = {
+    let (changed, new_theme) = {
         let mut s = st.settings.lock().unwrap();
         let changed = s.folder != folder;
+        let new_theme = s.theme != theme;
         if changed {
             let _ = fs::remove_file(PathBuf::from(&s.folder).join(MARKER));
             write_marker(Path::new(&folder));
         }
         s.folder = folder;
         s.on_top = on_top;
-        changed
+        s.theme = theme.clone();
+        (changed, new_theme)
     };
+    if new_theme {
+        apply_theme(&app);
+        let _ = app.emit("theme-changed", theme);
+    }
     let labels: Vec<String> = st.labels.lock().unwrap().keys().cloned().collect();
     apply_on_top(&app);
     let auto = app.autolaunch();
@@ -1628,7 +1669,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         }
         #[cfg(target_os = "linux")]
         if let WindowEvent::ThemeChanged(_) = event {
-            linux_theme::apply();
+            // Not while the settings are locked: applying it asks for them again.
+            let theme = app.state::<AppState>().settings.lock().unwrap().theme();
+            linux_theme::apply(theme);
         }
         return;
     }
@@ -1711,8 +1754,6 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
-            #[cfg(target_os = "linux")]
-            linux_theme::start();
             let cfg_path = app.path().app_config_dir()?.join("settings.json");
             let saved: Settings = fs::read_to_string(&cfg_path)
                 .ok()
@@ -1734,6 +1775,12 @@ pub fn run() {
                 cloud: Mutex::new(None),
                 phones: Mutex::new(None),
             });
+            #[cfg(target_os = "linux")]
+            {
+                let h = app.handle().clone();
+                linux_theme::start(move || h.state::<AppState>().settings.lock().unwrap().theme());
+            }
+            apply_theme(app.handle());
             // The sync worker idles until built-in sync is set up.
             let worker = cloud::CloudSync::start(std::sync::Arc::new(AppHost { app: app.handle().clone() }));
             *app.state::<AppState>().cloud.lock().unwrap() = Some(worker);
@@ -1829,6 +1876,7 @@ pub fn run() {
             empty_trash,
             link_preview,
             get_settings,
+            get_theme,
             set_settings,
             app_info,
             check_update,

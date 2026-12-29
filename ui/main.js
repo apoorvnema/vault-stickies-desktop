@@ -361,6 +361,7 @@ document.addEventListener("keydown", (e) => {
 $("#settingsBtn").addEventListener("click", async () => {
   const s = await invoke("get_settings");
   $("#sFolder").value = s.folder;
+  $("#sTheme").value = s.theme;
   $("#sTop").checked = s.on_top;
   $("#sAuto").checked = s.autostart;
   $("#sErr").hidden = true;
@@ -376,6 +377,7 @@ $("#sSave").addEventListener("click", async (e) => {
   try {
     await invoke("set_settings", {
       folder: $("#sFolder").value,
+      theme: $("#sTheme").value,
       onTop: $("#sTop").checked,
       autostart: $("#sAuto").checked,
     });

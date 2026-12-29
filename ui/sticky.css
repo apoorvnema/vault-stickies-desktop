@@ -1,17 +1,16 @@
 /* Microsoft Sticky Notes-style window: colored header, paper body, format bar. */
 body.sticky {
   display: flex; flex-direction: column; overflow: hidden;
-  background: var(--paper); color: #2b2a27;
+  background: var(--paper); color: var(--note-ink);
   user-select: none;
 }
-body.sticky[data-c="charcoal"] { color: #ece9df; }
 
 /* Linux draws no shadow or frame around a sticky, so it gets a thin edge. */
 .linux body.sticky::after {
   content: ""; position: fixed; inset: 0; z-index: 20; pointer-events: none;
   border: 1px solid rgba(0, 0, 0, 0.22);
 }
-.linux body.sticky[data-c="charcoal"]::after { border-color: rgba(255, 255, 255, 0.2); }
+.linux body.sticky[data-c="charcoal"]::after, .linux[data-theme="dark"] body.sticky::after { border-color: rgba(255, 255, 255, 0.2); }
 
 .bar {
   flex: none; height: 34px; display: flex; align-items: center;
@@ -26,8 +25,7 @@ body.sticky[data-c="charcoal"] { color: #ece9df; }
 body.collapsed .ttl { color: inherit; }
 .bb { flex: none; width: 32px; height: 30px; display: grid; place-items: center; border-radius: 4px; opacity: 0; transition: opacity .12s; }
 body:hover .bb, body.editing .bb, body.menu-open .bb, body.collapsed .bb { opacity: .75; }
-.bb:hover { background: rgba(0,0,0,.08); opacity: 1 !important; }
-[data-c="charcoal"] .bb:hover { background: rgba(255,255,255,.1); }
+.bb:hover { background: var(--note-hover); opacity: 1 !important; }
 .bb svg { width: 16px; height: 16px; }
 body.pinned #pin { opacity: .9; }
 body.pinned #pin svg { fill: currentColor; }
@@ -62,9 +60,7 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: non
   content: ""; width: 4px; height: 8px; margin-top: -2px;
   border: solid var(--paper); border-width: 0 2px 2px 0; transform: rotate(45deg);
 }
-#editor .ln.task.done { text-decoration: line-through; text-decoration-color: rgba(0,0,0,.45); }
-#editor .ln.task.done { color: rgba(43, 42, 39, .55); }
-[data-c="charcoal"] #editor .ln.task.done { color: rgba(236, 233, 223, .55); }
+#editor .ln.task.done { text-decoration: line-through; text-decoration-color: var(--note-under); color: var(--note-faded); }
 #editor a { cursor: pointer; }
 
 /* Link card and divider lines */
@@ -85,38 +81,30 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu { display: non
 }
 body.source .fmt button:not(#srcBtn) { opacity: .25; pointer-events: none; }
 .fmt .fsp { flex: 1; }
-.fmt button.on { background: rgba(0,0,0,.12); opacity: 1; }
-[data-c="charcoal"] .fmt button.on { background: rgba(255,255,255,.16); }
+.fmt button.on { background: var(--note-on); opacity: 1; }
 
 /* Slash menu */
 .slash {
   position: fixed; z-index: 10; width: 210px; max-height: 240px; overflow-y: auto;
-  padding: 4px; border-radius: 8px; background: #fffdf7; color: #2b2a27;
-  box-shadow: 0 4px 18px rgba(0,0,0,.22), 0 0 0 1px rgba(0,0,0,.06);
+  padding: 4px; border-radius: 8px; background: var(--page); color: var(--ink);
+  box-shadow: 0 4px 18px rgba(0,0,0,.22), 0 0 0 1px var(--line);
 }
 .si-item { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 9px; border-radius: 5px; font-size: 13.5px; text-align: left; }
 .si-item small { font-size: 11.5px; opacity: .5; font-family: "Cascadia Code", Consolas, monospace; }
 .si-item.on, .si-item:hover { background: rgba(193, 95, 60, .12); }
 
 .content::-webkit-scrollbar { width: 8px; }
-.content::-webkit-scrollbar-thumb { background: rgba(0,0,0,.18); border-radius: 8px; }
-[data-c="charcoal"] .content::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); }
-[data-c="charcoal"] .md mark { background: rgba(255, 214, 0, .35); }
-[data-c="charcoal"] .md a, [data-c="charcoal"] .md .wl { text-decoration-color: rgba(255,255,255,.45); }
-[data-c="charcoal"] .md code { background: rgba(255,255,255,.1); }
-[data-c="charcoal"] #editor .ln.task.done { text-decoration-color: rgba(255,255,255,.45); }
+.content::-webkit-scrollbar-thumb { background: var(--note-on); border-radius: 8px; }
 
 /* Format bar shows while editing, like Sticky Notes */
 .fmt {
   flex: none; display: none; gap: 2px; padding: 4px 6px;
-  border-top: 1px solid rgba(0,0,0,.08);
+  border-top: 1px solid var(--note-line);
 }
 body.editing .fmt { display: flex; }
-[data-c="charcoal"] .fmt { border-top-color: rgba(255,255,255,.1); }
 .fmt button { min-width: 30px; height: 28px; border-radius: 4px; display: grid; place-items: center; font-size: 14px; opacity: .75; }
-.fmt button:hover { background: rgba(0,0,0,.08); opacity: 1; }
-[data-c="charcoal"] .fmt button:hover { background: rgba(255,255,255,.1); }
-.fmt mark { background: rgba(255,214,0,.6); color: inherit; padding: 0 3px; border-radius: 2px; }
+.fmt button:hover { background: var(--note-hover); opacity: 1; }
+.fmt mark { background: var(--note-mark); color: inherit; padding: 0 3px; border-radius: 2px; }
 .ic { display: inline-grid; place-items: center; }
 .ic svg { width: 16px; height: 16px; }
 
@@ -129,5 +117,4 @@ body.editing .fmt { display: flex; }
 .menu .swatches { justify-content: space-between; margin-bottom: 8px; }
 .menu .swatch { width: 28px; height: 28px; border-radius: 6px; }
 .mi { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 6px; border-radius: 6px; font-size: 14px; text-align: left; }
-.mi:hover { background: rgba(0,0,0,.08); }
-[data-c="charcoal"] .mi:hover { background: rgba(255,255,255,.1); }
+.mi:hover { background: var(--note-hover); }
