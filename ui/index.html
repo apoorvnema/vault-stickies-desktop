@@ -4,9 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Vault Stickies</title>
-  <link rel="stylesheet" href="common.css?v=20261229130000" />
-  <link rel="stylesheet" href="images.css?v=20261229130000" />
-  <link rel="stylesheet" href="main.css?v=20261229130000" />
+  <script src="theme.js?v=20261229210000"></script>
+  <link rel="stylesheet" href="common.css?v=20261229210000" />
+  <link rel="stylesheet" href="images.css?v=20261229210000" />
+  <link rel="stylesheet" href="main.css?v=20261229210000" />
 </head>
 <body class="board">
   <header class="top">
@@ -75,6 +76,14 @@
         <span>Notes folder</span>
         <input id="sFolder" type="text" spellcheck="false" />
         <small>Any folder. Point it at your vault's Sticky folder to see the notes in Obsidian too.</small>
+      </label>
+      <label class="field">
+        <span>Theme</span>
+        <select id="sTheme">
+          <option value="system">Same as the system</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
       </label>
       <label class="check"><input id="sTop" type="checkbox" /> Keep stickies on top of other windows</label>
       <label class="check"><input id="sAuto" type="checkbox" /> Start when I sign in</label>
@@ -169,10 +178,10 @@
     </form>
   </dialog>
 
-  <script src="common.js?v=20261229130000"></script>
-  <script src="images.js?v=20261229130000"></script>
-  <script src="remind.js?v=20261229130000"></script>
-  <script src="draw.js?v=20261229130000"></script>
-  <script src="main.js?v=20261229130000"></script>
+  <script src="common.js?v=20261229210000"></script>
+  <script src="images.js?v=20261229210000"></script>
+  <script src="remind.js?v=20261229210000"></script>
+  <script src="draw.js?v=20261229210000"></script>
+  <script src="main.js?v=20261229210000"></script>
 </body>
 </html>
