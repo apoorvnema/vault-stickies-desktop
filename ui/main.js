@@ -142,7 +142,7 @@ function draw() {
  * that didn't change, instead of rendering every note again. */
 const cards = new Map();
 function cachedCard(n) {
-  const sig = JSON.stringify([n.body, n.color, n.pinned, n.open, n.updated, !query.trim()]);
+  const sig = JSON.stringify([n.body, n.color, n.pinned, n.open, n.updated, n.reminder, new Date().toDateString(), !query.trim()]);
   const hit = cards.get(n.id);
   if (hit && hit.sig === sig) {
     hit.el._note = n;
@@ -166,8 +166,10 @@ function card(n) {
     <div class="md">${body.trim() ? render(body) : '<p style="opacity:.5">Empty note</p>'}</div>
     <footer>
       ${n.open ? '<span class="chip">On desktop</span>' : ""}
+      ${parseWhen(n.reminder) ? reminderChip(parseWhen(n.reminder)) : ""}
       <span class="when">${esc(n.updated || "")}</span>
       <span class="acts">
+        <button data-a="remind" title="Remind me">${ICON.bell}</button>
         <button data-a="open" title="Put on desktop">${ICON.pop}</button>
         <button data-a="color" title="Background color">${ICON.palette}</button>
         <button data-a="del" title="Delete note">${ICON.trash}</button>
@@ -234,6 +236,9 @@ function card(n) {
       n.pinned = !n.pinned;
       draw();
       await invoke("set_pinned", { id: n.id, pinned: n.pinned });
+    } else if (action === "remind") {
+      e.stopPropagation();
+      askReminder(n);
     } else if (action === "color") {
       e.stopPropagation();
       togglePalette(el, n);
@@ -246,6 +251,24 @@ function card(n) {
   });
   return el;
 }
+
+/** Picks the reminder of a whole note. One for a single item is set in its sticky. */
+function askReminder(n) {
+  const dlg = $("#remind");
+  dlg.replaceChildren(
+    reminderForm(`Remind me: ${n.title}`, parseWhen(n.reminder), async (at) => {
+      dlg.close();
+      try {
+        await invoke("set_reminder", { id: n.id, at: at ? whenText(at) : null });
+      } catch (e) {
+        toast(`Couldn't set the reminder: ${e}`);
+      }
+      refresh();
+    })
+  );
+  dlg.showModal();
+}
+$("#remind").addEventListener("click", (e) => e.target === e.currentTarget && e.currentTarget.close());
 
 let dragging = null;
 

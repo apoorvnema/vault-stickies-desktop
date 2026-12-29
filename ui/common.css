@@ -55,6 +55,25 @@ svg circle[r="1"], svg circle[r="1.2"] { fill: currentColor; }
 .md a, .md .wl { color: inherit; text-decoration: underline; text-decoration-color: rgba(0, 0, 0, 0.35); text-underline-offset: 2px; }
 .md s { opacity: 0.6; }
 
+/* Reminders */
+.rem {
+  display: inline-block; max-width: 100%; padding: 0 8px; border-radius: 10px; vertical-align: 1px;
+  background: rgba(0, 0, 0, .09); font-size: 11.5px; line-height: 18px; font-weight: 550; white-space: nowrap;
+  text-decoration: none; user-select: none;
+}
+[data-c="charcoal"] .rem { background: rgba(255, 255, 255, .14); }
+.rem::before { content: "⏰ "; font-size: 10px; }
+.rem.past { opacity: .6; text-decoration: line-through; }
+.remform .remtitle { padding: 2px 6px 6px; font-size: 13px; font-weight: 600; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remform .mi { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 7px 6px; border-radius: 6px; font-size: 14px; text-align: left; }
+.remform .mi:hover { background: rgba(127, 127, 127, .18); }
+.remform .mi small { font-size: 12px; opacity: .65; }
+.remrow { display: flex; gap: 6px; padding: 6px; }
+.remrow input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid rgba(127, 127, 127, .4); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 13px; }
+.remrow input[type="time"] { flex: 0 1 96px; }
+.remset { flex: none; padding: 0 14px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; }
+.remerr { padding: 0 6px 6px; font-size: 12.5px; }
+
 /* Link preview card */
 .lwrap { margin: 4px 0; }
 .lcard {

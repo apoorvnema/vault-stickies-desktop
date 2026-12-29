@@ -10,22 +10,25 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::remind::{self, NaiveDateTime};
+
 /// Longer notes go to the line merge.
 const MAX_LINES: usize = 5000;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Item {
+pub(crate) struct Item {
     indent: String,
     /// `-`, `*`, `+`, or a number with its `.` or `)`.
     marker: String,
     /// For checklist items: ticked or not.
-    checked: Option<bool>,
+    pub(crate) checked: Option<bool>,
+    remind: Option<NaiveDateTime>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Line {
-    /// What the line is known by: a checklist item's text, or for any other
-    /// line its text and how many times it occurred before.
+    /// What the line is known by: a checklist item's text without its reminder,
+    /// or for any other line its text and how many times it occurred before.
     key: String,
     /// The line as written (for items, the text after the marker or box).
     text: String,
@@ -46,11 +49,16 @@ fn parse_item(line: &str) -> Option<(Item, &str)> {
     if len == 1 {
         for (mark, ticked) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
             if let Some(text) = text.strip_prefix(mark) {
-                return Some((Item { indent, marker, checked: Some(ticked) }, text));
+                return Some((Item { indent, marker, checked: Some(ticked), remind: remind::of_item(text) }, text));
             }
         }
     }
-    Some((Item { indent, marker, checked: None }, text))
+    Some((Item { indent, marker, checked: None, remind: None }, text))
+}
+
+/// A checklist item and its text.
+pub(crate) fn parse_task(line: &str) -> Option<(Item, &str)> {
+    parse_item(line).filter(|(item, _)| item.checked.is_some())
 }
 
 /// What a line says without its indent, list marker and box.
@@ -59,7 +67,7 @@ pub(crate) fn text_of(line: &str) -> &str {
 }
 
 pub(crate) fn has_tasks(body: &str) -> bool {
-    body.lines().any(|l| parse_item(l).is_some_and(|(i, _)| i.checked.is_some()))
+    body.lines().any(|l| parse_task(l).is_some())
 }
 
 /// The body with every number replaced by `write(number, start of its list)`.
@@ -113,6 +121,14 @@ pub(crate) fn unnumber(body: &str) -> Option<String> {
 }
 
 impl Line {
+    /// Whether `other` is this item with its reminder only stopped or snoozed.
+    fn same_but_reminder(&self, other: &Line) -> bool {
+        match (&self.item, &other.item) {
+            (Some(a), Some(b)) if a.remind.is_some() => Item { remind: b.remind, ..a.clone() } == *b && self.key == other.key,
+            _ => false,
+        }
+    }
+
     /// Nesting depth: headings are above everything, blank lines have none.
     fn depth(&self) -> Option<i64> {
         match &self.item {
@@ -125,8 +141,8 @@ impl Line {
 
     fn write(&self) -> String {
         match &self.item {
-            Some(Item { indent, marker, checked: Some(x) }) => format!("{indent}{marker} [{}] {}", if *x { 'x' } else { ' ' }, self.text),
-            Some(Item { indent, marker, checked: None }) => format!("{indent}{marker} {}", self.text),
+            Some(Item { indent, marker, checked: Some(x), .. }) => format!("{indent}{marker} [{}] {}", if *x { 'x' } else { ' ' }, self.text),
+            Some(Item { indent, marker, checked: None, .. }) => format!("{indent}{marker} {}", self.text),
             None => self.text.clone(),
         }
     }
@@ -150,7 +166,7 @@ impl Version {
                 *n
             };
             let (key, text, item) = match parse_item(l) {
-                Some((item, text)) if item.checked.is_some() => (format!("item {text}"), text, Some(item)),
+                Some((item, text)) if item.checked.is_some() => (format!("item {}", remind::strip(text)), text, Some(item)),
                 Some((item, text)) => (format!("bullet {} {text}", nth(text)), text, Some(item)),
                 None => (format!("line {} {l}", nth(l)), l, None),
             };
@@ -227,6 +243,7 @@ fn merge_item(base: Option<&Item>, ours: &Item, theirs: &Item) -> Option<Item> {
         indent: pick(base.map(|t| &t.indent), &ours.indent, &theirs.indent)?,
         marker: pick(base.map(|t| &t.marker), &ours.marker, &theirs.marker)?,
         checked: pick(base.map(|t| &t.checked), &ours.checked, &theirs.checked)?,
+        remind: remind::merge(base.and_then(|t| t.remind), ours.remind, theirs.remind),
     })
 }
 
@@ -268,7 +285,7 @@ pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     for l in &o.lines {
         let (in_b, in_t) = (b.get(&l.key), t.get(&l.key));
         match (in_b, in_t) {
-            (Some(was), None) if was == l => {}
+            (Some(was), None) if was == l || was.same_but_reminder(l) => {}
             (Some(_), None) => return None, // deleted there, changed here
             _ if moved_t.contains(l.key.as_str()) && !moved_o.contains(l.key.as_str()) => {}
             _ => out.push(l.clone()),
@@ -278,7 +295,7 @@ pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     let parents_t = t.parents();
     for (i, l) in t.lines.iter().enumerate() {
         match (b.get(&l.key), o.get(&l.key)) {
-            (Some(was), None) if was == l => continue,
+            (Some(was), None) if was == l || was.same_but_reminder(l) => continue,
             (Some(_), None) => return None, // deleted here, changed there
             _ => {}
         }
@@ -308,7 +325,11 @@ pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     for l in &mut out {
         if let (Some(x), Some(y)) = (o.get(&l.key), t.get(&l.key)) {
             if let (Some(ours), Some(theirs)) = (&x.item, &y.item) {
-                l.item = Some(merge_item(b.get(&l.key).and_then(|z| z.item.as_ref()), ours, theirs)?);
+                let item = merge_item(b.get(&l.key).and_then(|z| z.item.as_ref()), ours, theirs)?;
+                if item.checked.is_some() && remind::of_item(&l.text) != item.remind {
+                    l.text = remind::with(&l.text, item.remind);
+                }
+                l.item = Some(item);
             }
         }
     }

@@ -17,10 +17,12 @@ use it next.
   - **Paths:** WebDAV uses `<url>/<base dir or vault name>/Sticky/Note.md`. S3 uses `Sticky/Note.md` at the bucket root, with `x-amz-meta-modification_time`.
   - **Encryption:** the same as the plugin. PBKDF2-SHA256 with 20 000 rounds derives the key, AES-256-GCM encrypts, and the data is stored as `salt|iv|ciphertext`. Names are the whole path encrypted as base64url.
   - **Deletion history:** `_remotely-secure-metadata-on-remote.json`. The engine reads it, so it never re-uploads a note deleted in Obsidian. It adds its own deletions to it without dropping the plugin's.
-- **Scope:** only top-level `*.md` files in the notes folder take part. The rest of the vault, dot-files, `.trash` and subfolders are never touched.
+- **Scope:** `*.md` files in the notes folder and its subfolders (projects) take part. The rest of the vault, dot-files and `.trash` are never touched. When the notes folder is a vault's own root, its subfolders are the rest of the vault, so only its top level takes part.
+- **Images:** the photos and drawings in the notes folder's `attachments/` folder (up to 25 MB each) take part too. They are copied as they are, before the notes that show them, and never merged. The apps give every photo and every version of a drawing a new name, so two devices don't edit the same image. One deleted elsewhere goes to `.trash/attachments/`.
+- **Moves:** a note that only changed folder is moved on the other devices too, with any edit made there, instead of being deleted and downloaded again.
 - **Three-way sync:** a note changed on one side is copied to the other side. When both sides changed, it is merged: frontmatter key by key (the later `updated:` wins), the body line by line, and lists item by item (ticks, moves and new items on both sides combine, and numbered lists are renumbered). When the same lines changed, the remote version keeps the name and this device's version is saved as `Title (conflict <device> <time>).md`.
 - **Deletes:**
-  - A note deleted elsewhere goes to the folder's `.trash`, where the apps can restore it.
+  - A note deleted elsewhere goes to the folder's `.trash` (`.trash/Project/Note.md` for a note in a subfolder), where the apps can restore it.
   - If one side edits a note while the other deletes it, the edit wins.
   - A remote that suddenly lists as completely empty stops the sync with an error, so a wrong setting can't move every note to the trash.
 - **Cheap change check (`remote_changed`):** one request, for frequent polling. Unencrypted, it lists the notes folder. Encrypted, it reads a `.stickies-rev` marker that the apps rewrite on every push. Remotely Sync ignores dot-files, so it never syncs or deletes that marker.
