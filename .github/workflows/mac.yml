@@ -1,0 +1,73 @@
+name: Mac app
+
+# Only runs when started by hand: GitHub often has no free Mac, and that must
+# not hold up pull requests or releases. Actions tab > Mac app > Run workflow, or:
+#   gh workflow run mac.yml [-f version=0.8.0]
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Add it to this release, e.g. 0.8.0. Leave empty to only test and build."
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  # The Mac app: tests, then the universal .dmg, kept as a workflow artifact
+  # (Vault-Stickies-macOS) to download from the run's page. One universal .dmg
+  # (Apple silicon and Intel), only "ad-hoc" signed (no Apple Developer ID), so
+  # macOS asks once before opening it.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # An empty version tests the chosen branch; a version builds that release's code.
+      - name: The release to add it to
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          v="${VERSION#v}"
+          gh release view "v$v" > /dev/null || { echo "::error::There is no release v$v to add the Mac app to"; exit 1; }
+          git fetch --depth 1 origin "refs/tags/v$v:refs/tags/v$v"
+          git checkout "v$v"
+          echo "RELEASE_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Version from the release
+        if: env.RELEASE_VERSION != ''
+        run: node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version=process.env.RELEASE_VERSION;fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+      - name: Build the .dmg
+        # No updater artifacts: the Mac app checks GitHub releases and links to the new .dmg.
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Name it
+        run: |
+          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "Vault-Stickies_${v}_macOS.dmg"
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/Vault Stickies.app"
+          codesign -dv "$app" 2>&1 | grep -E "Format|Signature"
+          lipo -archs "$app/Contents/MacOS/vault-stickies"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vault-Stickies-macOS
+          path: Vault-Stickies_*_macOS.dmg
+      - name: Attach to the release
+        if: env.RELEASE_VERSION != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v$RELEASE_VERSION" "Vault-Stickies_${RELEASE_VERSION}_macOS.dmg" --clobber
