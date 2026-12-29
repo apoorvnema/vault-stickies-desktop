@@ -54,11 +54,12 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 ## What it does
 
 **Notes board** (like Google Keep)
-- Masonry grid of colored cards, with search (Ctrl+F) and a "Take a note…" box.
+- Grid of colored cards that reads in rows, like the phone apps, with search (Ctrl+F) and a "Take a note…" box.
 - Pin notes to a Pinned section. Drag cards to reorder, or drag one between sections to pin or unpin it.
-- A note you edit jumps back to the top, like Keep.
+- A note you edit jumps back to the top, like Keep. The order is the same on every device.
 - Link-only lines show as preview cards (title, description, image).
 - Images and drawings: the buttons in "Take a note…", or paste or drop image files on the board, make a note with them.
+- Share a note from its card or a sticky's **⋯** menu: **Copy as Markdown**, **Save as .md…** or **Show in folder**. Only the note's text is shared, without the frontmatter.
 - Trash: deleted notes can be restored. After 30 days they move to the system's own trash (the Recycle Bin on Windows).
 
 **Desktop stickies** (like Microsoft Sticky Notes)
@@ -125,12 +126,16 @@ Each note is `<title>.md` with frontmatter:
 color: yellow        # yellow, green, pink, purple, blue, gray, charcoal
 cssclasses: [sticky, sticky-yellow]
 created: 2026-12-17 18:02
-updated: 2026-12-17 18:05
+updated: 2026-12-17 18:05:30
 pinned: true         # only when pinned
+order: 1797516300000 # only when its card was moved by hand
 reminder: 2026-12-30 18:00   # only with a reminder
 tags: [sticky]
 ---
 ```
+
+The board shows the notes with the latest `updated` first. A card moved by hand gets
+an `order` (a time in milliseconds) that puts it between its new neighbors, until its text is edited.
 
 A checklist item's reminder is written after its text: `- [ ] Call mum ⏰ 2026-12-30 18:00`.
 Times are local: 18:00 is 18:00 wherever the device is. Stopping a reminder removes it from the note.

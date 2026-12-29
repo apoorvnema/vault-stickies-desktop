@@ -7,16 +7,18 @@
   --line: rgba(41, 38, 27, 0.12);
   --accent: #c15f3c;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #262624;
-    --page-2: #1f1e1d;
-    --ink: #ece9df;
-    --muted: #a8a397;
-    --line: rgba(236, 233, 223, 0.14);
-    --accent: #e08a6c;
-  }
+/* theme.js sets data-theme: the theme picked in Settings, or the system's. */
+[data-theme="dark"] {
+  --page: #262624;
+  --page-2: #1f1e1d;
+  --ink: #ece9df;
+  --muted: #a8a397;
+  --line: rgba(236, 233, 223, 0.14);
+  --accent: #e08a6c;
 }
+/* Dropdowns, checkboxes and scrollbars follow light/dark like the rest. */
+:root { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 /* Note colors (paper, header bar, swatch). Same names as the Obsidian CSS. */
 [data-c="yellow"] { --paper: #fff6c4; --bar: #ffeb8a; --sw: #ffe66e; }
@@ -26,6 +28,39 @@
 [data-c="blue"] { --paper: #ddefff; --bar: #bddfff; --sw: #94cbff; }
 [data-c="gray"] { --paper: #f1f0ec; --bar: #dfddd6; --sw: #c8c5bc; }
 [data-c="charcoal"] { --paper: #3a3936; --bar: #2c2b29; --sw: #4a4946; }
+/* Dark theme: muted tints like Keep's. The swatches keep their bright colors. */
+[data-theme="dark"] [data-c="yellow"] { --paper: #5c5426; --bar: #494319; }
+[data-theme="dark"] [data-c="green"] { --paper: #33502a; --bar: #273f1f; }
+[data-theme="dark"] [data-c="pink"] { --paper: #67384c; --bar: #522a3b; }
+[data-theme="dark"] [data-c="purple"] { --paper: #4a3a66; --bar: #3a2c53; }
+[data-theme="dark"] [data-c="blue"] { --paper: #2b4a62; --bar: #203a4e; }
+[data-theme="dark"] [data-c="gray"] { --paper: #3d3c39; --bar: #31302d; }
+[data-theme="dark"] [data-c="charcoal"] { --paper: #1c1b1a; --bar: #131211; }
+
+/* What goes on a note's paper: dark on light paper, light on dark paper. Use
+   these for anything inside a note, so it works in both themes. */
+[data-c] {
+  --note-ink: #2b2a27;
+  --note-faded: rgba(43, 42, 39, .55); /* ticked items */
+  --note-line: rgba(0, 0, 0, .08); /* borders */
+  --note-hover: rgba(0, 0, 0, .08); /* a button under the mouse */
+  --note-on: rgba(0, 0, 0, .12); /* a button that is on, chips */
+  --note-under: rgba(0, 0, 0, .35); /* underlines */
+  --note-code: rgba(0, 0, 0, .07);
+  --note-mark: rgba(255, 214, 0, .45);
+  --note-card: rgba(255, 255, 255, .55); /* a card on the note, like a link preview */
+}
+[data-c="charcoal"], [data-theme="dark"] [data-c] {
+  --note-ink: #ece9df;
+  --note-faded: rgba(236, 233, 223, .55);
+  --note-line: rgba(255, 255, 255, .1);
+  --note-hover: rgba(255, 255, 255, .1);
+  --note-on: rgba(255, 255, 255, .16);
+  --note-under: rgba(255, 255, 255, .45);
+  --note-code: rgba(255, 255, 255, .1);
+  --note-mark: rgba(255, 214, 0, .35);
+  --note-card: rgba(255, 255, 255, .08);
+}
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; } /* class styles must never un-hide an element */
@@ -50,18 +85,17 @@ svg circle[r="1"], svg circle[r="1.2"] { fill: currentColor; }
 .md li.done .tx { text-decoration: line-through; opacity: 0.55; }
 .md .gap { height: 0.55em; }
 .md hr { border: 0; border-top: 1px solid currentColor; opacity: 0.2; margin: 6px 0; }
-.md code { font-family: "Cascadia Code", Consolas, monospace; font-size: 0.86em; padding: 1px 5px; border-radius: 5px; background: rgba(0, 0, 0, 0.07); }
-.md mark { background: rgba(255, 214, 0, 0.45); color: inherit; border-radius: 3px; padding: 0 2px; }
-.md a, .md .wl { color: inherit; text-decoration: underline; text-decoration-color: rgba(0, 0, 0, 0.35); text-underline-offset: 2px; }
+.md code { font-family: "Cascadia Code", Consolas, monospace; font-size: 0.86em; padding: 1px 5px; border-radius: 5px; background: var(--note-code); }
+.md mark { background: var(--note-mark); color: inherit; border-radius: 3px; padding: 0 2px; }
+.md a, .md .wl { color: inherit; text-decoration: underline; text-decoration-color: var(--note-under); text-underline-offset: 2px; }
 .md s { opacity: 0.6; }
 
 /* Reminders */
 .rem {
   display: inline-block; max-width: 100%; padding: 0 8px; border-radius: 10px; vertical-align: 1px;
-  background: rgba(0, 0, 0, .09); font-size: 11.5px; line-height: 18px; font-weight: 550; white-space: nowrap;
+  background: var(--note-on); font-size: 11.5px; line-height: 18px; font-weight: 550; white-space: nowrap;
   text-decoration: none; user-select: none;
 }
-[data-c="charcoal"] .rem { background: rgba(255, 255, 255, .14); }
 .rem::before { content: "⏰ "; font-size: 10px; }
 .rem.past { opacity: .6; text-decoration: line-through; }
 .remform .remtitle { padding: 2px 6px 6px; font-size: 13px; font-weight: 600; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -78,13 +112,11 @@ svg circle[r="1"], svg circle[r="1.2"] { fill: currentColor; }
 .lwrap { margin: 4px 0; }
 .lcard {
   display: flex; gap: 10px; align-items: stretch; overflow: hidden;
-  border-radius: 8px; background: rgba(255,255,255,.55); border: 1px solid rgba(0,0,0,.1);
+  border-radius: 8px; background: var(--note-card); border: 1px solid var(--note-line);
   cursor: pointer; text-decoration: none; color: inherit; min-height: 56px;
 }
-[data-c="charcoal"] .lcard { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.12); }
-@media (prefers-color-scheme: dark) { .board .card .lcard { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.12); } }
-.lcard:hover { border-color: rgba(0,0,0,.25); }
-.lc-img { flex: none; width: 72px; background: rgba(0,0,0,.06); display: grid; place-items: center; }
+.lcard:hover { border-color: var(--note-under); }
+.lc-img { flex: none; width: 72px; background: var(--note-code); display: grid; place-items: center; }
 .lc-img img { width: 72px; height: 100%; object-fit: cover; display: block; }
 .lcard.noimg .lc-img { display: none; }
 .lc-txt { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 7px 10px 7px 0; }

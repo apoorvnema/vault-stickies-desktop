@@ -1,5 +1,3 @@
-/* Dropdowns, checkboxes and scrollbars follow light/dark like the rest. */
-:root { color-scheme: light dark; }
 body.board { background: var(--page); overflow-y: auto; }
 
 .top {
@@ -28,7 +26,7 @@ body.board { background: var(--page); overflow-y: auto; }
 .c-collapsed { display: flex; align-items: center; padding: 7px 10px 7px 16px; color: var(--muted); font-size: 15px; cursor: text; }
 .c-collapsed span { flex: 1; }
 .c-collapsed button, .c-ic { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; opacity: .8; }
-.c-collapsed button:hover, .c-ic:hover { background: rgba(0,0,0,.07); opacity: 1; }
+.c-collapsed button:hover, .c-ic:hover { background: var(--line); opacity: 1; }
 .c-pics { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px 0; }
 .c-pics:empty { display: none; }
 .c-pic { position: relative; }
@@ -37,27 +35,21 @@ body.board { background: var(--page); overflow-y: auto; }
 .c-pic button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: rgba(0,0,0,.55); color: #fff; }
 .c-pic button svg { width: 12px; height: 12px; }
 .c-expanded textarea { width: 100%; border: 0; outline: 0; resize: none; padding: 14px 16px 6px; background: transparent; color: inherit; font: inherit; font-size: 15px; line-height: 1.5; }
-.composer[data-c] { background: var(--paper); color: #2b2a27; }
-.composer[data-c="charcoal"] { color: #ece9df; }
+.composer[data-c] { background: var(--paper); color: var(--note-ink); }
 .c-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px 10px 14px; }
 .c-row #cSw { flex: 1; }
 .c-row .swatch { width: 22px; height: 22px; }
 .text-btn { padding: 7px 14px; border-radius: 6px; font-size: 14px; font-weight: 500; }
-.text-btn:hover { background: rgba(0,0,0,.06); }
+.text-btn:hover { background: var(--note-hover, var(--page-2)); }
 
-/* Masonry grid of cards */
-.grid { columns: 250px; column-gap: 14px; padding: 4px 24px 40px; max-width: 1500px; margin: 0 auto; }
-/* inline-block: a card is one solid piece in its column. As plain blocks,
-   WebKit (the Mac app) tries splitting every card between the columns, which
-   took over a second per layout with a few dozen notes. */
+/* Cards in columns of even width; main.js (layoutBoard) places them, row by row. */
+.grid { position: relative; padding: 4px 24px 40px; max-width: 1500px; margin: 0 auto; }
 .card {
-  display: inline-block; box-sizing: border-box; width: 100%; vertical-align: top;
-  break-inside: avoid; margin: 0 0 14px; position: relative;
-  border-radius: 10px; background: var(--paper); color: #2b2a27;
-  border: 1px solid rgba(0,0,0,.07); cursor: pointer;
+  position: absolute; box-sizing: border-box; width: var(--col);
+  border-radius: 10px; background: var(--paper); color: var(--note-ink);
+  border: 1px solid var(--note-line); cursor: pointer;
   transition: box-shadow .15s ease, transform .15s ease;
 }
-.card[data-c="charcoal"] { color: #ece9df; }
 .card:hover { box-shadow: 0 1px 3px rgba(0,0,0,.2), 0 4px 14px rgba(0,0,0,.12); }
 /* Same height limit as the phone apps (260 points), cut off with a fade. */
 .card .md { padding: 12px 14px 4px; max-height: 260px; overflow: hidden; position: relative; }
@@ -67,10 +59,12 @@ body.board { background: var(--page); overflow-y: auto; }
 .card .when { flex: 1; font-size: 11.5px; opacity: .55; }
 .card .acts { display: flex; opacity: 0; transition: opacity .15s; }
 .card:hover .acts, .card:focus-within .acts { opacity: 1; }
+/* The buttons take the date's place, so it needn't share the line with them. */
+.card:not(.trashed) .acts { position: absolute; right: 6px; bottom: 2px; background: var(--paper); }
 .card .acts button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; opacity: .75; }
-.card .acts button:hover { background: rgba(0,0,0,.08); opacity: 1; }
+.card .acts button:hover { background: var(--note-hover); opacity: 1; }
 .card .acts svg { width: 17px; height: 17px; }
-.chip { font-size: 10.5px; font-weight: 600; letter-spacing: .02em; padding: 2px 7px; border-radius: 20px; background: rgba(0,0,0,.1); margin-right: 6px; white-space: nowrap; }
+.chip { font-size: 10.5px; font-weight: 600; letter-spacing: .02em; padding: 2px 7px; border-radius: 20px; background: var(--note-on); margin-right: 6px; white-space: nowrap; }
 .card .pin {
   position: absolute; top: 6px; right: 6px; z-index: 1;
   width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
@@ -78,7 +72,7 @@ body.board { background: var(--page); overflow-y: auto; }
 }
 .card .pin svg { width: 17px; height: 17px; }
 .card:hover .pin { opacity: .7; }
-.card .pin:hover { opacity: 1; background: rgba(0,0,0,.08); }
+.card .pin:hover { opacity: 1; background: var(--note-hover); }
 .card.pinned .pin { opacity: .85; }
 .card.pinned .pin svg { fill: currentColor; }
 .card .md { padding-right: 34px; }
@@ -88,7 +82,7 @@ body.board { background: var(--page); overflow-y: auto; }
 .card:not(.trashed) .md .cb:hover { opacity: 1; }
 .card.dragging { opacity: .35; }
 /* Off-screen copy used as the drag image (main.js dragstart). */
-.card.drag-ghost { position: fixed; top: -10000px; left: -10000px; margin: 0; overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.card.drag-ghost { position: fixed; top: -10000px; left: -10000px; overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
 .card[draggable="true"] { cursor: grab; }
 
 .sec { width: min(1500px, 100%); margin: 6px auto 8px; padding: 0 28px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -96,6 +90,10 @@ body.board { background: var(--page); overflow-y: auto; }
 body.is-dragging #pinned:empty { display: block; min-height: 70px; margin: 0 24px 14px; border: 2px dashed var(--line); border-radius: 10px; }
 body.is-dragging #hPinned { display: block; }
 .card .pal { position: absolute; left: 8px; bottom: 40px; z-index: 2; padding: 8px; border-radius: 10px; background: var(--page); box-shadow: 0 2px 12px rgba(0,0,0,.25); }
+
+.card .pal.share { left: auto; right: 8px; padding: 6px; }
+.pal.share button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 6px; font-size: 14px; color: var(--ink); white-space: nowrap; }
+.pal.share button:hover { background: var(--page-2); }
 
 .tabs { display: flex; gap: 4px; }
 .tab { padding: 7px 14px; border-radius: 20px; font-size: 14px; font-weight: 500; color: var(--muted); }
@@ -118,22 +116,6 @@ body[data-view="trash"] .composer, body[data-view="trash"] .sec { display: none 
 .toast button:hover { background: rgba(255,255,255,.1); }
 
 .empty { text-align: center; color: var(--muted); margin-top: 80px; font-size: 16px; }
-
-/* Dark mode: muted card tints like Keep's dark theme */
-@media (prefers-color-scheme: dark) {
-  .card[data-c="yellow"], .composer[data-c="yellow"] { --paper: #5c5426; }
-  .card[data-c="green"], .composer[data-c="green"] { --paper: #33502a; }
-  .card[data-c="pink"], .composer[data-c="pink"] { --paper: #67384c; }
-  .card[data-c="purple"], .composer[data-c="purple"] { --paper: #4a3a66; }
-  .card[data-c="blue"], .composer[data-c="blue"] { --paper: #2b4a62; }
-  .card[data-c="gray"], .composer[data-c="gray"] { --paper: #3d3c39; }
-  .card[data-c="charcoal"], .composer[data-c="charcoal"] { --paper: #1c1b1a; }
-  .card, .composer[data-c] { color: #ece9df; border-color: rgba(255,255,255,.08); }
-  .card .md a, .card .md .wl { text-decoration-color: rgba(255,255,255,.4); }
-  .card .acts button:hover, .text-btn:hover { background: rgba(255,255,255,.1); }
-  .card.open::before { background: rgba(255,255,255,.14); }
-  .md code { background: rgba(255,255,255,.1); }
-}
 
 /* Reminder dialog */
 #remind { width: 300px; padding: 14px 12px 10px; }

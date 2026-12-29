@@ -1406,6 +1406,28 @@ $("#mList").addEventListener("click", () => {
   toggleMenu(false);
   invoke("show_notes_list");
 });
+for (const s of SHARE) {
+  const b = document.createElement("button");
+  b.className = "mi";
+  b.innerHTML = `<span class="ic">${ICON[s.icon]}</span><span>${s.label}</span>`;
+  b.addEventListener("click", async () => {
+    const label = b.lastChild;
+    try {
+      const body = serialize(); // also what isn't saved yet
+      if (s.icon === "folder" && dirty) await save(false);
+      await s.run({ id, body });
+      if (s.done) {
+        label.textContent = s.done;
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      toggleMenu(false);
+      label.textContent = s.label;
+    } catch (err) {
+      label.textContent = String(err);
+    }
+  });
+  $("#mShare").appendChild(b);
+}
 $("#mDel").addEventListener("click", async () => {
   toggleMenu(false);
   if (dirty) await save(false);
