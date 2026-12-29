@@ -44,10 +44,50 @@ function markClipped() {
 const markClippedSoon = debounce(markClipped, 100);
 window.addEventListener("resize", markClippedSoon);
 
+// ---- layout: each card goes to the shortest column, so the order reads in rows
+// like in the phone apps. (CSS columns fill one column at a time, and WebKit
+// takes long to lay them out.)
+const COL_MIN = 250;
+const COL_GAP = 14;
+function layoutBoard() {
+  // Set every width, then read every height, then place: one layout by the
+  // browser however many cards there are.
+  const plans = [...document.querySelectorAll(".grid")].map((grid) => {
+    const css = getComputedStyle(grid);
+    const [left, right, top, bottom] = ["Left", "Right", "Top", "Bottom"].map((k) => parseFloat(css["padding" + k]));
+    const width = grid.clientWidth - left - right;
+    const n = Math.max(1, Math.floor((width + COL_GAP) / (COL_MIN + COL_GAP)));
+    return { grid, left, top, bottom, n, col: (width - COL_GAP * (n - 1)) / n };
+  });
+  for (const p of plans) p.grid.style.setProperty("--col", `${p.col}px`);
+  for (const p of plans) p.heights = [...p.grid.children].map((c) => c.offsetHeight);
+  for (const { grid, left, top, bottom, n, col, heights } of plans) {
+    const ends = Array(n).fill(top);
+    [...grid.children].forEach((card, i) => {
+      const c = ends.indexOf(Math.min(...ends));
+      card.style.left = `${left + c * (col + COL_GAP)}px`;
+      card.style.top = `${ends[c]}px`;
+      ends[c] += heights[i] + COL_GAP;
+    });
+    grid.style.height = heights.length ? `${Math.max(...ends) - COL_GAP + bottom}px` : "";
+  }
+}
+// A resized window, a loaded link preview or a ticked item moves the others.
+const sizes = new ResizeObserver(layoutBoard);
+document.querySelectorAll(".grid").forEach((g) => sizes.observe(g));
+
+/** Shows these cards in a grid. */
+function fill(grid, els) {
+  for (const old of grid.children) sizes.unobserve(old);
+  grid.replaceChildren(...els);
+  els.forEach((el) => sizes.observe(el));
+}
+
 function drawTrash() {
   const q = query.trim().toLowerCase();
   const shown = trashed.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
-  $("#trashGrid").replaceChildren(...shown.map(trashCard));
+  fill($("#trashGrid"), shown.map(trashCard));
+  layoutBoard();
   requestAnimationFrame(markClipped);
   $("#trashBar").hidden = false;
   $("#emptyTrash").disabled = !trashed.length;
@@ -114,11 +154,11 @@ function toast(text, actionLabel, action) {
 function draw() {
   if (dragging) return; // don't rebuild the grid mid-drag
   $("#trashBar").hidden = true;
-  $("#trashGrid").replaceChildren();
+  fill($("#trashGrid"), []);
   $("#trashCount").textContent = trashed.length ? trashed.length : "";
   if (view === "trash") {
-    $("#pinned").replaceChildren();
-    $("#grid").replaceChildren();
+    fill($("#pinned"), []);
+    fill($("#grid"), []);
     $("#hPinned").hidden = $("#hOthers").hidden = true;
     return drawTrash();
   }
@@ -126,8 +166,9 @@ function draw() {
   const shown = notes.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
   const pinned = shown.filter((n) => n.pinned);
   const others = shown.filter((n) => !n.pinned);
-  $("#pinned").replaceChildren(...pinned.map(cachedCard));
-  $("#grid").replaceChildren(...others.map(cachedCard));
+  fill($("#pinned"), pinned.map(cachedCard));
+  fill($("#grid"), others.map(cachedCard));
+  layoutBoard();
   requestAnimationFrame(markClipped);
   // Forget cards of notes no longer shown.
   const keep = new Set(shown.map((n) => n.id));
@@ -181,12 +222,11 @@ function card(n) {
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData("text/plain", n.id);
     // Use a clean copy of just this card as the drag image. The browser's own
-    // snapshot of a card in a column layout can pick up neighbouring cards.
+    // snapshot can pick up neighbouring cards.
     const r = el.getBoundingClientRect();
     const ghost = el.cloneNode(true);
     ghost.classList.add("drag-ghost");
-    ghost.style.width = r.width + "px";
-    ghost.style.height = r.height + "px";
+    ghost.style.cssText = `width: ${r.width}px; height: ${r.height}px`;
     document.body.appendChild(ghost);
     e.dataTransfer.setDragImage(ghost, e.clientX - r.left, e.clientY - r.top);
     setTimeout(() => ghost.remove(), 0);
@@ -197,13 +237,9 @@ function card(n) {
   });
   el.addEventListener("dragend", finishDrag);
   el.addEventListener("dragover", (e) => {
-    if (!dragging || dragging === el) return;
+    if (!dragging) return;
     e.preventDefault();
-    const r = el.getBoundingClientRect();
-    const before = e.clientY < r.top + r.height / 2;
-    if (before ? el.previousSibling !== dragging : el.nextSibling !== dragging) {
-      el.parentNode.insertBefore(dragging, before ? el : el.nextSibling);
-    }
+    moveOver(el, e);
   });
 
   el.addEventListener("click", async (e) => {
@@ -248,13 +284,35 @@ function card(n) {
 }
 
 let dragging = null;
+let overCard = null; // the card under the mouse during a drag
+let movedAt = null; // where the mouse was when a card last moved
+
+/** The dragged card takes the place of the card under the mouse, like in the
+ * phone apps. Only once per card entered, and not until the mouse moves on:
+ * the cards that made room can land under the mouse and would swap back. */
+function moveOver(el, e) {
+  if (el === dragging) overCard = null;
+  if (el === dragging || el === overCard) return;
+  if (movedAt && Math.hypot(e.clientX - movedAt.x, e.clientY - movedAt.y) < 6) return;
+  overCard = el;
+  movedAt = { x: e.clientX, y: e.clientY };
+  const later = el.parentNode === dragging.parentNode && dragging.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING;
+  if (later) el.after(dragging);
+  else el.before(dragging);
+  layoutBoard();
+}
 
 for (const grid of [$("#pinned"), $("#grid")]) {
   grid.addEventListener("dragover", (e) => {
     if (!dragging) return;
     e.preventDefault();
     // Dropping on empty space in a section puts the card at its end.
-    if (e.target === grid && dragging.parentNode !== grid) grid.appendChild(dragging);
+    if (e.target !== grid) return;
+    overCard = null;
+    if (dragging.parentNode !== grid) {
+      grid.appendChild(dragging);
+      layoutBoard();
+    }
   });
   grid.addEventListener("drop", (e) => e.preventDefault());
 }
@@ -263,17 +321,17 @@ async function finishDrag() {
   document.body.classList.remove("is-dragging");
   if (!dragging) return;
   const el = dragging;
-  dragging = null;
+  dragging = overCard = movedAt = null;
   el.classList.remove("dragging");
   const n = notes.find((x) => x.id === el.dataset.id);
   const nowPinned = el.parentNode.dataset.pinned === "1";
-  const ids = [...document.querySelectorAll(".card")].map((c) => c.dataset.id);
-  notes.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
-  await invoke("set_order", { ids });
+  const all = [...document.querySelectorAll(".card")].map((c) => c.dataset.id);
+  notes.sort((a, b) => all.indexOf(a.id) - all.indexOf(b.id));
   if (n && n.pinned !== nowPinned) {
     n.pinned = nowPinned;
     await invoke("set_pinned", { id: n.id, pinned: nowPinned });
   }
+  await invoke("set_order", { ids: [...el.parentNode.children].map((c) => c.dataset.id) });
   draw();
 }
 

@@ -30,6 +30,7 @@ pub mod error;
 pub mod local;
 pub mod merge;
 pub mod meta;
+pub mod order;
 pub mod peer;
 pub mod rclone;
 pub mod remote;

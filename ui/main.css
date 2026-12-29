@@ -32,14 +32,10 @@ body.board { background: var(--page); overflow-y: auto; }
 .text-btn { padding: 7px 14px; border-radius: 6px; font-size: 14px; font-weight: 500; }
 .text-btn:hover { background: var(--note-hover, var(--page-2)); }
 
-/* Masonry grid of cards */
-.grid { columns: 250px; column-gap: 14px; padding: 4px 24px 40px; max-width: 1500px; margin: 0 auto; }
-/* inline-block: a card is one solid piece in its column. As plain blocks,
-   WebKit (the Mac app) tries splitting every card between the columns, which
-   took over a second per layout with a few dozen notes. */
+/* Cards in columns of even width; main.js (layoutBoard) places them, row by row. */
+.grid { position: relative; padding: 4px 24px 40px; max-width: 1500px; margin: 0 auto; }
 .card {
-  display: inline-block; box-sizing: border-box; width: 100%; vertical-align: top;
-  break-inside: avoid; margin: 0 0 14px; position: relative;
+  position: absolute; box-sizing: border-box; width: var(--col);
   border-radius: 10px; background: var(--paper); color: var(--note-ink);
   border: 1px solid var(--note-line); cursor: pointer;
   transition: box-shadow .15s ease, transform .15s ease;
@@ -74,7 +70,7 @@ body.board { background: var(--page); overflow-y: auto; }
 .card:not(.trashed) .md .cb:hover { opacity: 1; }
 .card.dragging { opacity: .35; }
 /* Off-screen copy used as the drag image (main.js dragstart). */
-.card.drag-ghost { position: fixed; top: -10000px; left: -10000px; margin: 0; overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.card.drag-ghost { position: fixed; top: -10000px; left: -10000px; overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
 .card[draggable="true"] { cursor: grab; }
 
 .sec { width: min(1500px, 100%); margin: 6px auto 8px; padding: 0 28px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }

@@ -54,9 +54,9 @@ Built with [Tauri 2](https://tauri.app) (Rust + the system WebView), so the app 
 ## What it does
 
 **Notes board** (like Google Keep)
-- Masonry grid of colored cards, with search (Ctrl+F) and a "Take a note…" box.
+- Grid of colored cards that reads in rows, like the phone apps, with search (Ctrl+F) and a "Take a note…" box.
 - Pin notes to a Pinned section. Drag cards to reorder, or drag one between sections to pin or unpin it.
-- A note you edit jumps back to the top, like Keep.
+- A note you edit jumps back to the top, like Keep. The order is the same on every device.
 - Link-only lines show as preview cards (title, description, image).
 - Trash: deleted notes can be restored. After 30 days they move to the system's own trash (the Recycle Bin on Windows).
 
@@ -112,9 +112,13 @@ cssclasses: [sticky, sticky-yellow]
 created: 2026-12-17 18:02
 updated: 2026-12-17 18:05
 pinned: true         # only when pinned
+order: 1797516300000 # only when its card was moved by hand
 tags: [sticky]
 ---
 ```
+
+The board shows the notes with the latest `updated` first. A card moved by hand gets
+an `order` (a time in milliseconds) that puts it between its new neighbors, until its text is edited.
 
 Saving preserves any other frontmatter keys. It also keeps a trailing
 `%% auto-links:start %% … %% auto-links:end %%` block (used for Obsidian links) untouched.

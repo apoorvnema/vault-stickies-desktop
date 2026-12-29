@@ -26,7 +26,7 @@ mod linux_theme;
 #[cfg(target_os = "macos")]
 mod mac_panel;
 mod phones;
-use vault_stickies_sync::{merge::merge_body, turns};
+use vault_stickies_sync::{merge::merge_body, order, turns};
 
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,9 @@ struct Settings {
     open: Vec<String>,
     /// Last position and size of each sticky, by note file name.
     geoms: HashMap<String, Geom>,
-    /// Manual card order on the board (file names).
+    /// Card order by hand from version 0.7 and before (file names). It is kept
+    /// in the notes now, see [`move_order_to_notes`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
     /// Built-in sync (WebDAV / S3). Off: sync goes through Obsidian.
     cloud: cloud::CloudSettings,
@@ -184,6 +186,8 @@ struct Note {
     modified: u64,
     open: bool,
     pinned: bool,
+    /// Its place on the board: higher keys come first.
+    key: i64,
 }
 
 struct Parsed {
@@ -343,6 +347,7 @@ fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
     Some(Note {
         id: id.to_string(),
         pinned: is_pinned(&p.fm),
+        key: order::board_key(fm_get(&p.fm, "order").as_deref(), fm_get(&p.fm, "updated").as_deref(), modified as i64),
         title: title_of(&p.body, id),
         updated: fm_get(&p.fm, "updated").unwrap_or_default(),
         body: p.body,
@@ -661,23 +666,42 @@ fn list_notes(st: tauri::State<AppState>) -> Vec<Note> {
                 .collect()
         })
         .unwrap_or_default();
-    // Manually ordered notes keep their place; notes not yet ordered (new ones)
-    // come first, newest first, like Keep.
-    let order = st.settings.lock().unwrap().order.clone();
-    let pos = |id: &str| order.iter().position(|o| o == id);
-    notes.sort_by(|a, b| match (pos(&a.id), pos(&b.id)) {
-        (Some(x), Some(y)) => x.cmp(&y),
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (None, None) => b.modified.cmp(&a.modified),
-    });
+    notes.sort_by(|a, b| order::compare((&a.id, a.key), (&b.id, b.key)));
     notes
 }
 
-#[tauri::command]
-fn set_order(st: tauri::State<AppState>, ids: Vec<String>) {
-    st.settings.lock().unwrap().order = ids;
-    st.persist();
+/// Puts these notes in this order on the board, by an `order:` in as few of
+/// them as possible, so the order syncs with the notes.
+fn arrange_notes(dir: &PathBuf, ids: &[String]) -> Result<(), String> {
+    let cards: Vec<(String, i64)> = ids.iter().filter_map(|id| read_note(dir, id, &[])).map(|n| (n.id, n.key)).collect();
+    for (i, key) in order::arrange(&cards) {
+        let path = dir.join(&cards[i].0);
+        let Some(text) = read_settled(&path)? else { continue };
+        let mut p = parse(&text);
+        fm_set(&mut p.fm, "order", &key.to_string());
+        fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Moves a card order made in version 0.7 or before into the notes.
+fn move_order_to_notes(st: &AppState) {
+    let ids = st.settings.lock().unwrap().order.clone();
+    let dir = st.folder();
+    if ids.is_empty() || !dir.is_dir() {
+        return;
+    }
+    let (pinned, others): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| note_pinned(&dir, id));
+    if arrange_notes(&dir, &pinned).and(arrange_notes(&dir, &others)).is_ok() {
+        st.settings.lock().unwrap().order.clear();
+        st.persist();
+    }
+}
+
+/// `ids`: the cards of one section (pinned or not) of the board, in their new order.
+#[tauri::command(async)]
+fn set_order(st: tauri::State<AppState>, ids: Vec<String>) -> Result<(), String> {
+    arrange_notes(&st.folder(), &ids)
 }
 
 #[tauri::command]
@@ -815,8 +839,7 @@ fn read_settled(path: &Path) -> Result<Option<String>, String> {
 /// Writes an editor's text and color into the note. If the file changed since
 /// the editor read it (`base`), the two edits are merged; if they overlap, the
 /// editor's text keeps the note and the other version becomes a note of its own.
-/// Also returns whether the text in the file changed.
-fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Option<&Base>) -> Result<(Saved, bool), String> {
+fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Option<&Base>) -> Result<Saved, String> {
     let path = dir.join(id);
     let on_disk = read_settled(&path)?;
     let exists = on_disk.is_some();
@@ -840,7 +863,10 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
             }
         }
     }
-    let changed = p.body.trim_end() != text.trim_end();
+    if p.body.trim_end() != text.trim_end() {
+        // Edited notes jump back to the top of the board, like Keep.
+        fm_remove(&mut p.fm, "order");
+    }
     p.body = text;
     // A color this editor didn't touch stays as it is in the file.
     let color = color.filter(|c| valid_color(c)).filter(|c| !(exists && base.is_some_and(|b| b.color == *c)));
@@ -856,7 +882,7 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
         fm_set(&mut p.fm, "tags", "[sticky]");
     }
     fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
-    Ok((Saved { id: id.to_string(), body: p.body, color: c, copy }, changed))
+    Ok(Saved { id: id.to_string(), body: p.body, color: c, copy })
 }
 
 /// Saves a note's text and color, merged with changes made elsewhere since
@@ -874,12 +900,7 @@ fn save_note(
 ) -> Result<Saved, String> {
     let dir = st.folder();
     let path = dir.join(&id);
-    let (mut saved, changed) = write_note(&dir, &id, &body, color.as_deref(), base.as_ref())?;
-    if changed {
-        // Edited notes jump back to the top of the board, like Keep.
-        st.settings.lock().unwrap().order.retain(|o| o != &id);
-        st.persist();
-    }
+    let mut saved = write_note(&dir, &id, &body, color.as_deref(), base.as_ref())?;
 
     if finalize.unwrap_or(false) && id.starts_with(PLACEHOLDER) {
         let t = safe_name(&title_of(&saved.body, ""));
@@ -903,11 +924,6 @@ fn save_note(
                     }
                     if let Some(g) = s.geoms.remove(&id) {
                         s.geoms.insert(nid.clone(), g);
-                    }
-                    for o in s.order.iter_mut() {
-                        if *o == id {
-                            *o = nid.clone();
-                        }
                     }
                 }
                 st.persist();
@@ -941,7 +957,6 @@ fn delete_note(app: AppHandle, st: tauri::State<AppState>, id: String, discard: 
         let mut s = st.settings.lock().unwrap();
         s.geoms.remove(&id);
         s.open.retain(|o| o != &id);
-        s.order.retain(|o| o != &id);
     }
     st.persist();
     if !path.exists() {
@@ -1781,6 +1796,7 @@ pub fn run() {
                 linux_theme::start(move || h.state::<AppState>().settings.lock().unwrap().theme());
             }
             apply_theme(app.handle());
+            move_order_to_notes(&app.state::<AppState>());
             // The sync worker idles until built-in sync is set up.
             let worker = cloud::CloudSync::start(std::sync::Arc::new(AppHost { app: app.handle().clone() }));
             *app.state::<AppState>().cloud.lock().unwrap() = Some(worker);
@@ -2012,8 +2028,8 @@ mod tests {
         fs::write(dir.join("Shop.md"), outside).unwrap();
 
         let sent = "- [ ] eggs\n- [ ] bread\n- [x] milk";
-        let (saved, changed) = write_note(&dir, "Shop.md", sent, Some("yellow"), Some(&base(shown))).unwrap();
-        assert!(changed && saved.copy.is_none());
+        let saved = write_note(&dir, "Shop.md", sent, Some("yellow"), Some(&base(shown))).unwrap();
+        assert!(saved.copy.is_none());
         assert_eq!(saved.body, "- [ ] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk");
         assert_eq!(body_of(&dir, "Shop.md"), saved.body);
         // The color and property set outside stay too.
@@ -2021,7 +2037,7 @@ mod tests {
         assert!(fs::read_to_string(dir.join("Shop.md")).unwrap().contains("aliases: [Shop]"));
 
         // The sticky typed on before it saw the merge: its next save still knows only its own text.
-        let (again, _) = write_note(&dir, "Shop.md", "- [x] eggs\n- [ ] bread\n- [x] milk", Some("yellow"), Some(&base(sent))).unwrap();
+        let again = write_note(&dir, "Shop.md", "- [x] eggs\n- [ ] bread\n- [x] milk", Some("yellow"), Some(&base(sent))).unwrap();
         assert_eq!(again.body, "- [x] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
@@ -2031,7 +2047,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
         fs::write(dir.join("N.md"), "---\ncolor: pink\n---\ncall mum tonight\n").unwrap();
-        let (saved, _) = write_note(&dir, "N.md", "call mum at 6", Some("yellow"), Some(&base("call mum"))).unwrap();
+        let saved = write_note(&dir, "N.md", "call mum at 6", Some("yellow"), Some(&base("call mum"))).unwrap();
         let copy = saved.copy.unwrap();
         assert!(copy.starts_with("N (conflict "), "{copy}");
         assert_eq!(body_of(&dir, "N.md"), "call mum at 6");
@@ -2045,17 +2061,16 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         fs::write(dir.join("N.md"), "---\ncolor: yellow\n---\n\none\ntwo\n").unwrap();
         // Empty lines around the text are not an outside edit.
-        let (saved, changed) = write_note(&dir, "N.md", "\none", Some("green"), Some(&base("\none\ntwo\n"))).unwrap();
-        assert!(changed && saved.copy.is_none());
+        let saved = write_note(&dir, "N.md", "\none", Some("green"), Some(&base("\none\ntwo\n"))).unwrap();
+        assert!(saved.copy.is_none());
         assert_eq!((saved.body.as_str(), saved.color.as_str()), ("\none", "green"));
         // Only the color changed here: text from outside stays.
         fs::write(dir.join("N.md"), "---\ncolor: green\n---\none\nmore\n").unwrap();
-        let (saved, changed) = write_note(&dir, "N.md", "one", Some("pink"), Some(&Base { body: "one".into(), color: "green".into() })).unwrap();
-        assert!(!changed);
+        let saved = write_note(&dir, "N.md", "one", Some("pink"), Some(&Base { body: "one".into(), color: "green".into() })).unwrap();
         assert_eq!((saved.body.as_str(), saved.color.as_str()), ("one\nmore", "pink"));
         // Deleted outside while being edited: the edit wins.
         fs::remove_file(dir.join("N.md")).unwrap();
-        let (saved, _) = write_note(&dir, "N.md", "two", Some("pink"), Some(&base("one"))).unwrap();
+        let saved = write_note(&dir, "N.md", "two", Some("pink"), Some(&base("one"))).unwrap();
         assert_eq!((body_of(&dir, "N.md").as_str(), saved.color.as_str()), ("two", "pink"));
     }
 
@@ -2066,5 +2081,35 @@ mod tests {
         fs::write(dir.join("N.md"), [0xff, 0xfe, 0x41]).unwrap();
         assert!(write_note(&dir, "N.md", "new", None, None).is_err());
         assert_eq!(fs::read(dir.join("N.md")).unwrap(), [0xff, 0xfe, 0x41]);
+    }
+
+    #[test]
+    fn a_moved_card_keeps_its_place_until_it_is_edited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        for (id, day) in [("A.md", 3), ("B.md", 2), ("C.md", 1)] {
+            fs::write(dir.join(id), format!("---\ncolor: yellow\nupdated: 2026-12-0{day} 10:00\n---\n\ntext\n")).unwrap();
+        }
+        let text = |id: &str| fs::read_to_string(dir.join(id)).unwrap();
+        let shown = || {
+            let mut n: Vec<Note> = ["A.md", "B.md", "C.md"].iter().map(|id| read_note(&dir, id, &[]).unwrap()).collect();
+            n.sort_by(|a, b| order::compare((&a.id, a.key), (&b.id, b.key)));
+            n.into_iter().map(|n| n.id).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(), ["A.md", "B.md", "C.md"]);
+
+        // A name that is gone, as in an old saved order, is skipped.
+        let ids = ["A.md", "gone.md", "C.md", "B.md"].map(String::from);
+        arrange_notes(&dir, &ids).unwrap();
+        assert_eq!(shown(), ["A.md", "C.md", "B.md"]);
+        assert_eq!(["A.md", "B.md", "C.md"].iter().filter(|id| text(id).contains("order: ")).count(), 1);
+
+        // A color leaves it there, a text edit takes it to the top.
+        arrange_notes(&dir, &["B.md", "A.md", "C.md"].map(String::from)).unwrap();
+        write_note(&dir, "B.md", "text", Some("pink"), Some(&base("text"))).unwrap();
+        assert!(text("B.md").contains("order: "));
+        write_note(&dir, "C.md", "new text", None, Some(&base("text"))).unwrap();
+        assert!(!text("C.md").contains("order: "));
+        assert_eq!(shown()[0], "C.md");
     }
 }
