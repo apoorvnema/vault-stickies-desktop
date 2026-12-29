@@ -28,18 +28,19 @@ mod linux_theme;
 mod mac_panel;
 mod phones;
 mod remind;
-use vault_stickies_sync::{merge::merge_body, remind::strip as strip_reminder, turns};
+use vault_stickies_sync::{merge::merge_body, order, remind::strip as strip_reminder, turns};
 
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, RunEvent, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 const AL_START: &str = "%% auto-links:start %%";
@@ -64,11 +65,15 @@ struct Geom {
 struct Settings {
     folder: String,
     on_top: bool,
+    /// "light" or "dark"; anything else follows the system.
+    theme: String,
     /// Notes that were open as stickies when the app last ran.
     open: Vec<String>,
     /// Last position and size of each sticky, by note file name.
     geoms: HashMap<String, Geom>,
-    /// Manual card order on the board (file names).
+    /// Card order by hand from version 0.7 and before (file names). It is kept
+    /// in the notes now, see [`move_order_to_notes`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
     /// Built-in sync (WebDAV / S3). Off: sync goes through Obsidian.
     cloud: cloud::CloudSettings,
@@ -81,11 +86,23 @@ impl Default for Settings {
         Self {
             folder: default_folder(),
             on_top: true,
+            theme: "system".into(),
             open: vec![],
             geoms: HashMap::new(),
             order: vec![],
             cloud: cloud::CloudSettings::default(),
             phones: phones::PhoneSettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// The theme picked in Settings; `None` follows the system.
+    fn theme(&self) -> Option<Theme> {
+        match self.theme.as_str() {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
         }
     }
 }
@@ -173,6 +190,8 @@ struct Note {
     modified: u64,
     open: bool,
     pinned: bool,
+    /// Its place on the board: higher keys come first.
+    key: i64,
     /// When to remind of the whole note.
     reminder: Option<String>,
 }
@@ -288,6 +307,17 @@ fn apply_on_top(app: &AppHandle) {
     }
 }
 
+/// Applies the picked theme to what the system draws: title bars and menus.
+/// The pages follow it by themselves (`ui/theme.js`).
+fn apply_theme(app: &AppHandle) {
+    let theme = app.state::<AppState>().settings.lock().unwrap().theme();
+    app.set_theme(theme);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app.run_on_main_thread(move || linux_theme::apply(theme));
+    }
+}
+
 fn title_of(body: &str, fallback: &str) -> String {
     for line in body.lines() {
         let line = images::without_embeds(line);
@@ -325,9 +355,10 @@ fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
     Some(Note {
         id: id.to_string(),
         pinned: is_pinned(&p.fm),
+        key: order::board_key(fm_get(&p.fm, "order").as_deref(), fm_get(&p.fm, "updated").as_deref(), modified as i64),
         reminder: fm_get(&p.fm, vault_stickies_sync::remind::KEY).filter(|r| !r.is_empty()),
         title: title_of(&p.body, id),
-        updated: fm_get(&p.fm, "updated").unwrap_or_default(),
+        updated: fm_get(&p.fm, "updated").unwrap_or_default().chars().take(16).collect(), // to the minute
         body: p.body,
         color,
         modified,
@@ -335,9 +366,13 @@ fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
     })
 }
 
-fn now() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+/// For `created:` and `updated:`. The latter has seconds, to keep the board's
+/// order right for notes edited within a minute.
+fn now(format: &str) -> String {
+    chrono::Local::now().format(format).to_string()
 }
+const MINUTE: &str = "%Y-%m-%d %H:%M";
+const SECOND: &str = "%Y-%m-%d %H:%M:%S";
 
 fn safe_name(s: &str) -> String {
     let n: String = s
@@ -368,13 +403,12 @@ fn new_note_file(dir: &PathBuf, color: &str, body: &str) -> Result<String, Strin
     };
     let id = unique_name(dir, &base);
     let c = if valid_color(color) { color } else { "yellow" };
-    let ts = now();
     let p = Parsed {
         fm: vec![
             format!("color: {c}"),
             format!("cssclasses: [sticky, sticky-{c}]"),
-            format!("created: {ts}"),
-            format!("updated: {ts}"),
+            format!("created: {}", now(MINUTE)),
+            format!("updated: {}", now(SECOND)),
             "tags: [sticky]".into(),
         ],
         body: body.to_string(),
@@ -406,14 +440,15 @@ fn open_sticky_window(app: &AppHandle, id: &str) -> Result<(), String> {
     }
     let label = format!("sticky-{}", NEXT_LABEL.fetch_add(1, Ordering::SeqCst));
     st.labels.lock().unwrap().insert(label.clone(), id.to_string());
-    let (geom, on_top) = {
+    let (geom, on_top, theme) = {
         let s = st.settings.lock().unwrap();
-        (s.geoms.get(id).cloned(), s.on_top)
+        (s.geoms.get(id).cloned(), s.on_top, s.theme())
     };
     let on_top = on_top || note_pinned(&st.folder(), id);
     let mut b = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("sticky.html".into()))
         .title(id.trim_end_matches(".md"))
         .decorations(false)
+        .theme(theme)
         .always_on_top(on_top)
         .skip_taskbar(true)
         .disable_drag_drop_handler() // let text be dragged inside the editor
@@ -644,23 +679,42 @@ fn list_notes(st: tauri::State<AppState>) -> Vec<Note> {
                 .collect()
         })
         .unwrap_or_default();
-    // Manually ordered notes keep their place; notes not yet ordered (new ones)
-    // come first, newest first, like Keep.
-    let order = st.settings.lock().unwrap().order.clone();
-    let pos = |id: &str| order.iter().position(|o| o == id);
-    notes.sort_by(|a, b| match (pos(&a.id), pos(&b.id)) {
-        (Some(x), Some(y)) => x.cmp(&y),
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (None, None) => b.modified.cmp(&a.modified),
-    });
+    notes.sort_by(|a, b| order::compare((&a.id, a.key), (&b.id, b.key)));
     notes
 }
 
-#[tauri::command]
-fn set_order(st: tauri::State<AppState>, ids: Vec<String>) {
-    st.settings.lock().unwrap().order = ids;
-    st.persist();
+/// Puts these notes in this order on the board, by an `order:` in as few of
+/// them as possible, so the order syncs with the notes.
+fn arrange_notes(dir: &PathBuf, ids: &[String]) -> Result<(), String> {
+    let cards: Vec<(String, i64)> = ids.iter().filter_map(|id| read_note(dir, id, &[])).map(|n| (n.id, n.key)).collect();
+    for (i, key) in order::arrange(&cards) {
+        let path = dir.join(&cards[i].0);
+        let Some(text) = read_settled(&path)? else { continue };
+        let mut p = parse(&text);
+        fm_set(&mut p.fm, "order", &key.to_string());
+        fs::write(&path, compose(&p)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Moves a card order made in version 0.7 or before into the notes.
+fn move_order_to_notes(st: &AppState) {
+    let ids = st.settings.lock().unwrap().order.clone();
+    let dir = st.folder();
+    if ids.is_empty() || !dir.is_dir() {
+        return;
+    }
+    let (pinned, others): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| note_pinned(&dir, id));
+    if arrange_notes(&dir, &pinned).and(arrange_notes(&dir, &others)).is_ok() {
+        st.settings.lock().unwrap().order.clear();
+        st.persist();
+    }
+}
+
+/// `ids`: the cards of one section (pinned or not) of the board, in their new order.
+#[tauri::command(async)]
+fn set_order(st: tauri::State<AppState>, ids: Vec<String>) -> Result<(), String> {
+    arrange_notes(&st.folder(), &ids)
 }
 
 #[tauri::command]
@@ -798,8 +852,7 @@ fn read_settled(path: &Path) -> Result<Option<String>, String> {
 /// Writes an editor's text and color into the note. If the file changed since
 /// the editor read it (`base`), the two edits are merged; if they overlap, the
 /// editor's text keeps the note and the other version becomes a note of its own.
-/// Also returns whether the text in the file changed.
-fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Option<&Base>) -> Result<(Saved, bool), String> {
+fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Option<&Base>) -> Result<Saved, String> {
     let path = dir.join(id);
     let on_disk = read_settled(&path)?;
     let exists = on_disk.is_some();
@@ -823,19 +876,21 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
             }
         }
     }
-    let changed = p.body.trim_end() != text.trim_end();
+    if p.body.trim_end() != text.trim_end() {
+        // Edited notes jump back to the top of the board, like Keep.
+        fm_remove(&mut p.fm, "order");
+    }
     let (had, has) = (images::embeds(&p.body), images::embeds(&text));
     p.body = text;
     // A color this editor didn't touch stays as it is in the file.
     let color = color.filter(|c| valid_color(c)).filter(|c| !(exists && base.is_some_and(|b| b.color == *c)));
     let c = color.map(String::from).or(disk_color).unwrap_or_else(|| "yellow".into());
-    let ts = now();
     fm_set(&mut p.fm, "color", &c);
     fm_set(&mut p.fm, "cssclasses", &format!("[sticky, sticky-{c}]"));
     if fm_get(&p.fm, "created").is_none() {
-        fm_set(&mut p.fm, "created", &ts);
+        fm_set(&mut p.fm, "created", &now(MINUTE));
     }
-    fm_set(&mut p.fm, "updated", &ts);
+    fm_set(&mut p.fm, "updated", &now(SECOND));
     if fm_get(&p.fm, "tags").is_none() {
         fm_set(&mut p.fm, "tags", "[sticky]");
     }
@@ -843,7 +898,7 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
     // Images taken out of the note go to the trash, and return with an undo.
     images::bring_back(dir, &has);
     images::drop_unused(dir, &had.difference(&has).cloned().collect());
-    Ok((Saved { id: id.to_string(), body: p.body, color: c, copy }, changed))
+    Ok(Saved { id: id.to_string(), body: p.body, color: c, copy })
 }
 
 /// Saves a note's text and color, merged with changes made elsewhere since
@@ -861,12 +916,7 @@ fn save_note(
 ) -> Result<Saved, String> {
     let dir = st.folder();
     let path = dir.join(&id);
-    let (mut saved, changed) = write_note(&dir, &id, &body, color.as_deref(), base.as_ref())?;
-    if changed {
-        // Edited notes jump back to the top of the board, like Keep.
-        st.settings.lock().unwrap().order.retain(|o| o != &id);
-        st.persist();
-    }
+    let mut saved = write_note(&dir, &id, &body, color.as_deref(), base.as_ref())?;
 
     if finalize.unwrap_or(false) && id.starts_with(PLACEHOLDER) {
         let t = safe_name(&title_of(&saved.body, ""));
@@ -891,11 +941,6 @@ fn save_note(
                     if let Some(g) = s.geoms.remove(&id) {
                         s.geoms.insert(nid.clone(), g);
                     }
-                    for o in s.order.iter_mut() {
-                        if *o == id {
-                            *o = nid.clone();
-                        }
-                    }
                 }
                 st.persist();
                 let _ = app.emit("stickies-changed", ());
@@ -904,6 +949,38 @@ fn save_note(
         }
     }
     Ok(saved)
+}
+
+// ---------------------------------------------------------------- sharing
+
+/// The name a note is shared under: its title, else its file name.
+fn share_name(body: &str, id: &str) -> String {
+    let t = safe_name(&title_of(body, "")).split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}.md", if t.is_empty() { stem(id) } else { &t })
+}
+
+/// Asks where to save a copy of the note's text, without the app's own details
+/// (frontmatter and auto-links). Returns whether it was saved.
+// Async: the dialog must not block the main thread.
+#[tauri::command]
+async fn save_as(window: WebviewWindow, id: String, body: String) -> Result<bool, String> {
+    let picked = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("Markdown", &["md"])
+        .set_file_name(share_name(&body, &id))
+        .blocking_save_file();
+    let Some(file) = picked else { return Ok(false) };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    fs::write(&path, format!("{}\n", body.trim_matches('\n').trim_end())).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Shows the note's file in the system's file manager.
+#[tauri::command(async)]
+fn show_in_folder(app: AppHandle, st: tauri::State<AppState>, id: String) -> Result<(), String> {
+    app.opener().reveal_item_in_dir(st.folder().join(id)).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------- trash
@@ -928,7 +1005,6 @@ fn delete_note(app: AppHandle, st: tauri::State<AppState>, id: String, discard: 
         let mut s = st.settings.lock().unwrap();
         s.geoms.remove(&id);
         s.open.retain(|o| o != &id);
-        s.order.retain(|o| o != &id);
     }
     st.persist();
     if !path.exists() {
@@ -1204,7 +1280,14 @@ fn show_notes_list(app: AppHandle) {
 struct SettingsOut {
     folder: String,
     on_top: bool,
+    theme: String,
     autostart: bool,
+}
+
+/// "system", "light" or "dark".
+#[tauri::command]
+fn get_theme(st: tauri::State<AppState>) -> String {
+    st.settings.lock().unwrap().theme.clone()
 }
 
 #[tauri::command]
@@ -1213,6 +1296,7 @@ fn get_settings(app: AppHandle, st: tauri::State<AppState>) -> SettingsOut {
     SettingsOut {
         folder: s.folder.clone(),
         on_top: s.on_top,
+        theme: s.theme.clone(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
     }
 }
@@ -1223,23 +1307,30 @@ fn set_settings(
     st: tauri::State<AppState>,
     folder: String,
     on_top: bool,
+    theme: String,
     autostart: bool,
 ) -> Result<(), String> {
     let folder = folder.trim().to_string();
     if !PathBuf::from(&folder).is_dir() {
         return Err("That folder doesn't exist.".into());
     }
-    let changed = {
+    let (changed, new_theme) = {
         let mut s = st.settings.lock().unwrap();
         let changed = s.folder != folder;
+        let new_theme = s.theme != theme;
         if changed {
             let _ = fs::remove_file(PathBuf::from(&s.folder).join(MARKER));
             write_marker(Path::new(&folder));
         }
         s.folder = folder;
         s.on_top = on_top;
-        changed
+        s.theme = theme.clone();
+        (changed, new_theme)
     };
+    if new_theme {
+        apply_theme(&app);
+        let _ = app.emit("theme-changed", theme);
+    }
     let labels: Vec<String> = st.labels.lock().unwrap().keys().cloned().collect();
     apply_on_top(&app);
     let auto = app.autolaunch();
@@ -1674,7 +1765,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         }
         #[cfg(target_os = "linux")]
         if let WindowEvent::ThemeChanged(_) = event {
-            linux_theme::apply();
+            // Not while the settings are locked: applying it asks for them again.
+            let theme = app.state::<AppState>().settings.lock().unwrap().theme();
+            linux_theme::apply(theme);
         }
         return;
     }
@@ -1760,6 +1853,7 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .register_asynchronous_uri_scheme_protocol(images::SCHEME, |ctx, request, responder| {
@@ -1768,8 +1862,6 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(images::serve(&dir, &request)));
         })
         .setup(|app| {
-            #[cfg(target_os = "linux")]
-            linux_theme::start();
             let cfg_path = app.path().app_config_dir()?.join("settings.json");
             let saved: Settings = fs::read_to_string(&cfg_path)
                 .ok()
@@ -1792,6 +1884,13 @@ pub fn run() {
                 phones: Mutex::new(None),
                 reminders: remind::Reminders::default(),
             });
+            #[cfg(target_os = "linux")]
+            {
+                let h = app.handle().clone();
+                linux_theme::start(move || h.state::<AppState>().settings.lock().unwrap().theme());
+            }
+            apply_theme(app.handle());
+            move_order_to_notes(&app.state::<AppState>());
             // The sync worker idles until built-in sync is set up.
             let worker = cloud::CloudSync::start(std::sync::Arc::new(AppHost { app: app.handle().clone() }));
             *app.state::<AppState>().cloud.lock().unwrap() = Some(worker);
@@ -1879,6 +1978,8 @@ pub fn run() {
             new_sticky,
             show_notes_list,
             set_order,
+            save_as,
+            show_in_folder,
             set_pinned,
             remind::set_reminder,
             remind::due_reminders,
@@ -1892,6 +1993,7 @@ pub fn run() {
             empty_trash,
             link_preview,
             get_settings,
+            get_theme,
             set_settings,
             app_info,
             check_update,
@@ -2044,8 +2146,8 @@ mod tests {
         fs::write(dir.join("Shop.md"), outside).unwrap();
 
         let sent = "- [ ] eggs\n- [ ] bread\n- [x] milk";
-        let (saved, changed) = write_note(&dir, "Shop.md", sent, Some("yellow"), Some(&base(shown))).unwrap();
-        assert!(changed && saved.copy.is_none());
+        let saved = write_note(&dir, "Shop.md", sent, Some("yellow"), Some(&base(shown))).unwrap();
+        assert!(saved.copy.is_none());
         assert_eq!(saved.body, "- [ ] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk");
         assert_eq!(body_of(&dir, "Shop.md"), saved.body);
         // The color and property set outside stay too.
@@ -2053,7 +2155,7 @@ mod tests {
         assert!(fs::read_to_string(dir.join("Shop.md")).unwrap().contains("aliases: [Shop]"));
 
         // The sticky typed on before it saw the merge: its next save still knows only its own text.
-        let (again, _) = write_note(&dir, "Shop.md", "- [x] eggs\n- [ ] bread\n- [x] milk", Some("yellow"), Some(&base(sent))).unwrap();
+        let again = write_note(&dir, "Shop.md", "- [x] eggs\n- [ ] bread\n- [x] milk", Some("yellow"), Some(&base(sent))).unwrap();
         assert_eq!(again.body, "- [x] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
@@ -2063,7 +2165,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
         fs::write(dir.join("N.md"), "---\ncolor: pink\n---\ncall mum tonight\n").unwrap();
-        let (saved, _) = write_note(&dir, "N.md", "call mum at 6", Some("yellow"), Some(&base("call mum"))).unwrap();
+        let saved = write_note(&dir, "N.md", "call mum at 6", Some("yellow"), Some(&base("call mum"))).unwrap();
         let copy = saved.copy.unwrap();
         assert!(copy.starts_with("N (conflict "), "{copy}");
         assert_eq!(body_of(&dir, "N.md"), "call mum at 6");
@@ -2077,17 +2179,16 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         fs::write(dir.join("N.md"), "---\ncolor: yellow\n---\n\none\ntwo\n").unwrap();
         // Empty lines around the text are not an outside edit.
-        let (saved, changed) = write_note(&dir, "N.md", "\none", Some("green"), Some(&base("\none\ntwo\n"))).unwrap();
-        assert!(changed && saved.copy.is_none());
+        let saved = write_note(&dir, "N.md", "\none", Some("green"), Some(&base("\none\ntwo\n"))).unwrap();
+        assert!(saved.copy.is_none());
         assert_eq!((saved.body.as_str(), saved.color.as_str()), ("\none", "green"));
         // Only the color changed here: text from outside stays.
         fs::write(dir.join("N.md"), "---\ncolor: green\n---\none\nmore\n").unwrap();
-        let (saved, changed) = write_note(&dir, "N.md", "one", Some("pink"), Some(&Base { body: "one".into(), color: "green".into() })).unwrap();
-        assert!(!changed);
+        let saved = write_note(&dir, "N.md", "one", Some("pink"), Some(&Base { body: "one".into(), color: "green".into() })).unwrap();
         assert_eq!((saved.body.as_str(), saved.color.as_str()), ("one\nmore", "pink"));
         // Deleted outside while being edited: the edit wins.
         fs::remove_file(dir.join("N.md")).unwrap();
-        let (saved, _) = write_note(&dir, "N.md", "two", Some("pink"), Some(&base("one"))).unwrap();
+        let saved = write_note(&dir, "N.md", "two", Some("pink"), Some(&base("one"))).unwrap();
         assert_eq!((body_of(&dir, "N.md").as_str(), saved.color.as_str()), ("two", "pink"));
     }
 
@@ -2098,5 +2199,41 @@ mod tests {
         fs::write(dir.join("N.md"), [0xff, 0xfe, 0x41]).unwrap();
         assert!(write_note(&dir, "N.md", "new", None, None).is_err());
         assert_eq!(fs::read(dir.join("N.md")).unwrap(), [0xff, 0xfe, 0x41]);
+    }
+
+    #[test]
+    fn a_moved_card_keeps_its_place_until_it_is_edited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        for (id, day) in [("A.md", 3), ("B.md", 2), ("C.md", 1)] {
+            fs::write(dir.join(id), format!("---\ncolor: yellow\nupdated: 2026-12-0{day} 10:00\n---\n\ntext\n")).unwrap();
+        }
+        let text = |id: &str| fs::read_to_string(dir.join(id)).unwrap();
+        let shown = || {
+            let mut n: Vec<Note> = ["A.md", "B.md", "C.md"].iter().map(|id| read_note(&dir, id, &[]).unwrap()).collect();
+            n.sort_by(|a, b| order::compare((&a.id, a.key), (&b.id, b.key)));
+            n.into_iter().map(|n| n.id).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(), ["A.md", "B.md", "C.md"]);
+
+        // A name that is gone, as in an old saved order, is skipped.
+        let ids = ["A.md", "gone.md", "C.md", "B.md"].map(String::from);
+        arrange_notes(&dir, &ids).unwrap();
+        assert_eq!(shown(), ["A.md", "C.md", "B.md"]);
+        assert_eq!(["A.md", "B.md", "C.md"].iter().filter(|id| text(id).contains("order: ")).count(), 1);
+
+        // A color leaves it there, a text edit takes it to the top.
+        arrange_notes(&dir, &["B.md", "A.md", "C.md"].map(String::from)).unwrap();
+        write_note(&dir, "B.md", "text", Some("pink"), Some(&base("text"))).unwrap();
+        assert!(text("B.md").contains("order: "));
+        write_note(&dir, "C.md", "new text", None, Some(&base("text"))).unwrap();
+        assert!(!text("C.md").contains("order: "));
+        assert_eq!(shown()[0], "C.md");
+    }
+
+    #[test]
+    fn shared_notes_are_named_after_their_title() {
+        assert_eq!(share_name("# Trip # Goa?\ntext", "Sticky 1.md"), "Trip Goa.md");
+        assert_eq!(share_name("", "Sticky 1.md"), "Sticky 1.md");
     }
 }

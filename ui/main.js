@@ -45,10 +45,50 @@ const markClippedSoon = debounce(markClipped, 100);
 window.addEventListener("resize", markClippedSoon);
 document.addEventListener("load", (e) => e.target.tagName === "IMG" && markClippedSoon(), true);
 
+// ---- layout: each card goes to the shortest column, so the order reads in rows
+// like in the phone apps. (CSS columns fill one column at a time, and WebKit
+// takes long to lay them out.)
+const COL_MIN = 250;
+const COL_GAP = 14;
+function layoutBoard() {
+  // Set every width, then read every height, then place: one layout by the
+  // browser however many cards there are.
+  const plans = [...document.querySelectorAll(".grid")].map((grid) => {
+    const css = getComputedStyle(grid);
+    const [left, right, top, bottom] = ["Left", "Right", "Top", "Bottom"].map((k) => parseFloat(css["padding" + k]));
+    const width = grid.clientWidth - left - right;
+    const n = Math.max(1, Math.floor((width + COL_GAP) / (COL_MIN + COL_GAP)));
+    return { grid, left, top, bottom, n, col: (width - COL_GAP * (n - 1)) / n };
+  });
+  for (const p of plans) p.grid.style.setProperty("--col", `${p.col}px`);
+  for (const p of plans) p.heights = [...p.grid.children].map((c) => c.offsetHeight);
+  for (const { grid, left, top, bottom, n, col, heights } of plans) {
+    const ends = Array(n).fill(top);
+    [...grid.children].forEach((card, i) => {
+      const c = ends.indexOf(Math.min(...ends));
+      card.style.left = `${left + c * (col + COL_GAP)}px`;
+      card.style.top = `${ends[c]}px`;
+      ends[c] += heights[i] + COL_GAP;
+    });
+    grid.style.height = heights.length ? `${Math.max(...ends) - COL_GAP + bottom}px` : "";
+  }
+}
+// A resized window, a loaded link preview or a ticked item moves the others.
+const sizes = new ResizeObserver(layoutBoard);
+document.querySelectorAll(".grid").forEach((g) => sizes.observe(g));
+
+/** Shows these cards in a grid. */
+function fill(grid, els) {
+  for (const old of grid.children) sizes.unobserve(old);
+  grid.replaceChildren(...els);
+  els.forEach((el) => sizes.observe(el));
+}
+
 function drawTrash() {
   const q = query.trim().toLowerCase();
   const shown = trashed.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
-  $("#trashGrid").replaceChildren(...shown.map(trashCard));
+  fill($("#trashGrid"), shown.map(trashCard));
+  layoutBoard();
   requestAnimationFrame(markClipped);
   $("#trashBar").hidden = false;
   $("#emptyTrash").disabled = !trashed.length;
@@ -115,11 +155,11 @@ function toast(text, actionLabel, action) {
 function draw() {
   if (dragging) return; // don't rebuild the grid mid-drag
   $("#trashBar").hidden = true;
-  $("#trashGrid").replaceChildren();
+  fill($("#trashGrid"), []);
   $("#trashCount").textContent = trashed.length ? trashed.length : "";
   if (view === "trash") {
-    $("#pinned").replaceChildren();
-    $("#grid").replaceChildren();
+    fill($("#pinned"), []);
+    fill($("#grid"), []);
     $("#hPinned").hidden = $("#hOthers").hidden = true;
     return drawTrash();
   }
@@ -127,8 +167,9 @@ function draw() {
   const shown = notes.filter((n) => !q || (n.id + "\n" + n.body).toLowerCase().includes(q));
   const pinned = shown.filter((n) => n.pinned);
   const others = shown.filter((n) => !n.pinned);
-  $("#pinned").replaceChildren(...pinned.map(cachedCard));
-  $("#grid").replaceChildren(...others.map(cachedCard));
+  fill($("#pinned"), pinned.map(cachedCard));
+  fill($("#grid"), others.map(cachedCard));
+  layoutBoard();
   requestAnimationFrame(markClipped);
   // Forget cards of notes no longer shown.
   const keep = new Set(shown.map((n) => n.id));
@@ -173,6 +214,7 @@ function card(n) {
         <button data-a="remind" title="Remind me">${ICON.bell}</button>
         <button data-a="open" title="Put on desktop">${ICON.pop}</button>
         <button data-a="color" title="Background color">${ICON.palette}</button>
+        <button data-a="share" title="Share">${ICON.share}</button>
         <button data-a="del" title="Delete note">${ICON.trash}</button>
       </span>
     </footer>`;
@@ -184,12 +226,11 @@ function card(n) {
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData("text/plain", n.id);
     // Use a clean copy of just this card as the drag image. The browser's own
-    // snapshot of a card in a column layout can pick up neighbouring cards.
+    // snapshot can pick up neighbouring cards.
     const r = el.getBoundingClientRect();
     const ghost = el.cloneNode(true);
     ghost.classList.add("drag-ghost");
-    ghost.style.width = r.width + "px";
-    ghost.style.height = r.height + "px";
+    ghost.style.cssText = `width: ${r.width}px; height: ${r.height}px`;
     document.body.appendChild(ghost);
     e.dataTransfer.setDragImage(ghost, e.clientX - r.left, e.clientY - r.top);
     setTimeout(() => ghost.remove(), 0);
@@ -200,13 +241,9 @@ function card(n) {
   });
   el.addEventListener("dragend", finishDrag);
   el.addEventListener("dragover", (e) => {
-    if (!dragging || dragging === el) return;
+    if (!dragging) return;
     e.preventDefault();
-    const r = el.getBoundingClientRect();
-    const before = e.clientY < r.top + r.height / 2;
-    if (before ? el.previousSibling !== dragging : el.nextSibling !== dragging) {
-      el.parentNode.insertBefore(dragging, before ? el : el.nextSibling);
-    }
+    moveOver(el, e);
   });
 
   el.addEventListener("click", async (e) => {
@@ -243,6 +280,9 @@ function card(n) {
     } else if (action === "color") {
       e.stopPropagation();
       togglePalette(el, n);
+    } else if (action === "share") {
+      e.stopPropagation();
+      toggleShare(el, n);
     } else if (action === "del") {
       e.stopPropagation();
       const tid = await invoke("delete_note", { id: n.id });
@@ -272,13 +312,35 @@ function askReminder(n) {
 $("#remind").addEventListener("click", (e) => e.target === e.currentTarget && e.currentTarget.close());
 
 let dragging = null;
+let overCard = null; // the card under the mouse during a drag
+let movedAt = null; // where the mouse was when a card last moved
+
+/** The dragged card takes the place of the card under the mouse, like in the
+ * phone apps. Only once per card entered, and not until the mouse moves on:
+ * the cards that made room can land under the mouse and would swap back. */
+function moveOver(el, e) {
+  if (el === dragging) overCard = null;
+  if (el === dragging || el === overCard) return;
+  if (movedAt && Math.hypot(e.clientX - movedAt.x, e.clientY - movedAt.y) < 6) return;
+  overCard = el;
+  movedAt = { x: e.clientX, y: e.clientY };
+  const later = el.parentNode === dragging.parentNode && dragging.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING;
+  if (later) el.after(dragging);
+  else el.before(dragging);
+  layoutBoard();
+}
 
 for (const grid of [$("#pinned"), $("#grid")]) {
   grid.addEventListener("dragover", (e) => {
     if (!dragging) return;
     e.preventDefault();
     // Dropping on empty space in a section puts the card at its end.
-    if (e.target === grid && dragging.parentNode !== grid) grid.appendChild(dragging);
+    if (e.target !== grid) return;
+    overCard = null;
+    if (dragging.parentNode !== grid) {
+      grid.appendChild(dragging);
+      layoutBoard();
+    }
   });
   grid.addEventListener("drop", (e) => e.preventDefault());
 }
@@ -287,26 +349,54 @@ async function finishDrag() {
   document.body.classList.remove("is-dragging");
   if (!dragging) return;
   const el = dragging;
-  dragging = null;
+  dragging = overCard = movedAt = null;
   el.classList.remove("dragging");
   const n = notes.find((x) => x.id === el.dataset.id);
   const nowPinned = el.parentNode.dataset.pinned === "1";
-  const ids = [...document.querySelectorAll(".card")].map((c) => c.dataset.id);
-  notes.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
-  await invoke("set_order", { ids });
+  const all = [...document.querySelectorAll(".card")].map((c) => c.dataset.id);
+  notes.sort((a, b) => all.indexOf(a.id) - all.indexOf(b.id));
   if (n && n.pinned !== nowPinned) {
     n.pinned = nowPinned;
     await invoke("set_pinned", { id: n.id, pinned: nowPinned });
   }
+  await invoke("set_order", { ids: [...el.parentNode.children].map((c) => c.dataset.id) });
   draw();
 }
 
-function togglePalette(el, n) {
-  const open = $(".pal", el);
+/** Opens a small popup on a card, or closes it when it is open already. */
+function popup(el, kind) {
+  const open = $(`.pal.${kind}`, el);
   document.querySelectorAll(".pal").forEach((p) => p.remove());
-  if (open) return;
+  if (open) return null;
   const pal = document.createElement("div");
-  pal.className = "pal";
+  pal.className = `pal ${kind}`;
+  pal.addEventListener("click", (e) => e.stopPropagation());
+  el.appendChild(pal);
+  return pal;
+}
+
+function toggleShare(el, n) {
+  const pal = popup(el, "share");
+  if (!pal) return;
+  for (const s of SHARE) {
+    const b = document.createElement("button");
+    b.innerHTML = `${ICON[s.icon]}<span>${s.label}</span>`;
+    b.addEventListener("click", async () => {
+      pal.remove();
+      try {
+        await s.run(n);
+        if (s.done) toast(s.done);
+      } catch (err) {
+        toast(String(err));
+      }
+    });
+    pal.appendChild(b);
+  }
+}
+
+function togglePalette(el, n) {
+  const pal = popup(el, "colors");
+  if (!pal) return;
   pal.appendChild(
     swatches(n.color, async (c) => {
       pal.remove();
@@ -316,8 +406,6 @@ function togglePalette(el, n) {
       await invoke("save_note", { id: n.id, body: n.body, color: c, base });
     })
   );
-  pal.addEventListener("click", (e) => e.stopPropagation());
-  el.appendChild(pal);
 }
 document.addEventListener("click", () => document.querySelectorAll(".pal").forEach((p) => p.remove()));
 
@@ -440,6 +528,7 @@ document.addEventListener("keydown", (e) => {
 $("#settingsBtn").addEventListener("click", async () => {
   const s = await invoke("get_settings");
   $("#sFolder").value = s.folder;
+  $("#sTheme").value = s.theme;
   $("#sTop").checked = s.on_top;
   $("#sAuto").checked = s.autostart;
   $("#sErr").hidden = true;
@@ -455,6 +544,7 @@ $("#sSave").addEventListener("click", async (e) => {
   try {
     await invoke("set_settings", {
       folder: $("#sFolder").value,
+      theme: $("#sTheme").value,
       onTop: $("#sTop").checked,
       autostart: $("#sAuto").checked,
     });
