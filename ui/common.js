@@ -36,6 +36,7 @@ const ICON = {
   palette: '<svg viewBox="0 0 24 24"><path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4 4h-2a2 2 0 0 0-1.5 3.3A1.7 1.7 0 0 1 12 22z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16.5" cy="10.5" r="1"/></svg>',
   pop: '<svg viewBox="0 0 24 24"><path d="M14 3h7v7M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>',
   list: '<svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>',
+  numbers: '<svg viewBox="0 0 24 24"><path d="M10 6h11M10 12h11M10 18h11M4 4h1.5v5M4 9h3M4 14.5c.3-1.6 3-1.4 3 .2 0 1.3-3 2.3-3 4.3h3"/></svg>',
   check: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.2"/><path d="m4 18 5-5 3 3 4-4 4 4"/></svg>',
   draw: '<svg viewBox="0 0 24 24"><path d="m4 20 1-4L16 5l3 3L8 19l-4 1zM14 7l3 3"/></svg>',
@@ -123,45 +124,10 @@ async function fillPreviews(root, onTitle) {
   }
 }
 
-/**
- * The order to show `n` lines in: within each run of checklist items, ticked
- * ones go after those still to do, like Google Keep. An item keeps the lines
- * nested under it. `info(i)` gives { ind, done } for a checklist item, { ind }
- * for a bullet, and null for anything else. Returns line numbers.
- */
-function doneLast(n, info) {
-  const sort = (from, to) => {
-    const out = [];
-    let i = from;
-    while (i < to) {
-      const first = info(i);
-      if (!first || first.done === undefined) {
-        out.push(i++);
-        continue;
-      }
-      const todo = [];
-      const done = [];
-      while (i < to) {
-        const it = info(i);
-        if (!it || it.done === undefined || it.ind !== first.ind) break;
-        const start = i++;
-        while (i < to && info(i) && info(i).ind > first.ind) i++;
-        (it.done ? done : todo).push(start, ...sort(start + 1, i));
-      }
-      out.push(...todo, ...done);
-    }
-    return out;
-  };
-  return sort(0, n);
-}
-
 /** doneLast for the lines of a note body. */
 function doneLastLines(lines) {
-  return doneLast(lines.length, (i) => {
-    const m = lines[i].match(/^(\s*)[-*+] (?:\[( |x|X)\])?/);
-    if (!m) return null;
-    return m[2] === undefined ? { ind: m[1].length } : { ind: m[1].length, done: m[2] !== " " };
-  });
+  const infos = lines.map(parseListLine);
+  return doneLast(lines.length, (i) => infos[i]);
 }
 
 // ---- journal dates, as in the page's file name (2026-12-29)
@@ -201,6 +167,8 @@ function render(body) {
       list = t;
     }
   };
+  const infos = lines.map(parseListLine);
+  const numbers = listNumbers(lines.length, (i) => infos[i]);
   // Ticked items show last; data-line still names the line in the file.
   doneLastLines(lines).forEach((i) => {
     const ln = lines[i];
@@ -216,9 +184,9 @@ function render(body) {
       html += `<li class="bul" style="margin-left:${m[1].length * 6}px">${inline(m[2])}</li>`;
       return;
     }
-    if ((m = ln.match(/^(\s*)\d+[.)] (.*)$/))) {
+    if (numbers[i]) {
       openList("ol");
-      html += `<li>${inline(m[2])}</li>`;
+      html += `<li value="${numbers[i].num}" style="margin-left:${infos[i].ind * 6}px">${inline(infos[i].text)}</li>`;
       return;
     }
     closeList();

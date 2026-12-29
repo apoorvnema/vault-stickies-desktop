@@ -43,11 +43,11 @@ function editInline(s) {
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2">$2</a>');
 }
 
-function lineHTML(cls, ind, inner, marker) {
+function lineHTML(cls, ind, inner, marker, attrs = "") {
   let style = ind ? ` style="margin-left:${ind * 8}px" data-ind="${ind}"` : "";
   if (marker && marker !== "-") style += ` data-m="${marker}"`;
   const cb = cls.startsWith("task") ? '<span class="cb" contenteditable="false"></span>' : "";
-  return `<div class="ln${cls ? " " + cls : ""}"${style}>${cb}${inner || "<br>"}</div>`;
+  return `<div class="ln${cls ? " " + cls : ""}"${style}${attrs}>${cb}${inner || "<br>"}</div>`;
 }
 
 function linkLineHTML(raw, url, title) {
@@ -62,9 +62,19 @@ function hrLineHTML(raw) {
   return `<div class="ln hr" contenteditable="false" data-raw="${esc(raw || "---")}"><hr></div>`;
 }
 
-function toEditor(body) {
+/** Shows a note's text: ticked items last, each line knowing its place in the file. */
+function fill(body) {
   const lines = body.split("\n");
-  return doneLastLines(lines)
+  const order = doneLastLines(lines);
+  ed.innerHTML = toEditor(lines, order);
+  order.forEach((line, i) => (ed.children[i].rank = line));
+  normalize();
+  renumber();
+  fillPreviews(ed, onPreview);
+}
+
+function toEditor(lines, order) {
+  return order
     .map((i) => {
       const ln = lines[i];
       let m;
@@ -75,6 +85,7 @@ function toEditor(body) {
       if ((m = ln.match(/^(\s*)([-*+]) \[( |x|X)\] ?(.*)$/)))
         return lineHTML(m[3] === " " ? "task" : "task done", m[1].length, withChip(m[4], editInline), m[2]);
       if ((m = ln.match(/^(\s*)([-*+]) (.*)$/))) return lineHTML("bul", m[1].length, editInline(m[3]), m[2]);
+      if ((m = parseListLine(ln))) return lineHTML("num", m.ind, editInline(m.text), "", ` data-n="${m.num}" data-d="${m.delim}"`);
       if ((m = ln.match(/^(#{1,3}) (.*)$/))) return lineHTML("h" + m[1].length, 0, editInline(m[2]));
       return lineHTML("", 0, editInline(ln));
     })
@@ -119,7 +130,7 @@ function serInline(node) {
 }
 
 function kindOf(div) {
-  for (const k of ["link", "hr", "img", "task", "bul", "h1", "h2", "h3"]) if (div.classList.contains(k)) return k;
+  for (const k of ["link", "hr", "img", "task", "bul", "num", "h1", "h2", "h3"]) if (div.classList.contains(k)) return k;
   return "p";
 }
 
@@ -130,7 +141,7 @@ function isBlock(div) {
 
 function serializeEditor() {
   normalize();
-  return [...ed.children]
+  return inFileOrder()
     .map((div) => {
       const ind = " ".repeat(+div.dataset.ind || 0);
       const mk = div.dataset.m || "-";
@@ -143,6 +154,7 @@ function serializeEditor() {
       switch (kindOf(div)) {
         case "task": return `${ind}${mk} [${div.classList.contains("done") ? "x" : " "}] ${t}`;
         case "bul": return `${ind}${mk} ${t}`;
+        case "num": return `${ind}${div.dataset.n}${div.dataset.d} ${t}`;
         case "h1": return "# " + t;
         case "h2": return "## " + t;
         case "h3": return "### " + t;
@@ -203,6 +215,150 @@ function normalize() {
   );
 }
 
+// ------------------------------------------------------------ list order and numbers (rules in lists.js)
+
+const isList = (kind) => kind === "task" || kind === "bul" || kind === "num";
+
+/** What lists.js wants to know about lines. */
+function infoOf(divs) {
+  const infos = divs.map((div) => {
+    const ind = +div.dataset.ind || 0;
+    switch (kindOf(div)) {
+      case "task": return { ind, done: div.classList.contains("done") };
+      case "bul": return { ind };
+      case "num": return { ind, num: +div.dataset.n, delim: div.dataset.d, start: div.dataset.s ? +div.dataset.s : undefined };
+      default: return null;
+    }
+  });
+  return (i) => infos[i];
+}
+
+/** The lines in the order of the file, where ticked items keep their place. Each line's `rank` is that place. */
+function inFileOrder() {
+  const divs = [...ed.children];
+  const lines = fileOrder(divs.length, infoOf(divs), (i) => divs[i].rank).map((i) => divs[i]);
+  lines.forEach((div, i) => (div.rank = i));
+  return lines;
+}
+
+/** Shows `lines`, given in file order, with the ticked items last. */
+function showInOrder(lines) {
+  arrange(doneLast(lines.length, infoOf(lines)).map((i) => lines[i]));
+}
+
+/** Puts the lines in this order, keeping the selection. */
+function arrange(lines) {
+  if (lines.every((div, i) => div === ed.children[i])) return;
+  const s = getSelection();
+  const r = s.rangeCount && ed.contains(s.anchorNode) ? s.getRangeAt(0).cloneRange() : null;
+  const at = r && [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
+  ed.append(...lines);
+  if (at) s.setBaseAndExtent(...at);
+}
+
+/** Ticks or unticks an item. It moves to the ticked ones, or back to its place. */
+function tick(line) {
+  const lines = inFileOrder();
+  line.classList.toggle("done");
+  showInOrder(lines);
+}
+
+function renumber() {
+  const divs = [...ed.children];
+  listNumbers(divs.length, infoOf(divs)).forEach((x, i) => {
+    if (!x) return;
+    divs[i].dataset.n = x.num;
+    divs[i].dataset.s = x.start;
+  });
+}
+
+/** Makes a line number `n` of a list (default: the first, or whatever the list below starts at). */
+function setNumber(line, n) {
+  if (n === undefined) {
+    line.dataset.d ||= ".";
+    line.dataset.n = 1;
+    const divs = [...ed.children];
+    n = startFor(divs.length, infoOf(divs), divs.indexOf(line));
+  }
+  line.dataset.n = line.dataset.s = n;
+}
+
+function setIndent(line, ind) {
+  line.dataset.ind = ind;
+  line.style.marginLeft = ind * 8 + "px";
+}
+
+/** Moves a line and what is nested under it to a place from dropPlace or stepPlace. */
+function moveRows(from, place) {
+  if (!place) return;
+  const divs = [...ed.children];
+  const info = infoOf(divs);
+  const head = divs[from];
+  if (info(from)) {
+    const by = place.ind - info(from).ind;
+    for (let i = from; i < groupEnd(divs.length, info, from); i++) setIndent(divs[i], info(i).ind + by);
+  }
+  arrange(movedOrder(divs.length, info, from, place.at).map((i) => divs[i]));
+  head.rank = undefined; // its place in the file follows from where it is now
+  if (kindOf(head) === "num") setNumber(head);
+  showInOrder(inFileOrder());
+  changed();
+}
+
+// ------------------------------------------------------------ undo
+
+// The editor changes lines itself, which the browser's own undo can't follow,
+// so it keeps the note's text after each change. Typing on a line counts as one.
+let past = [];
+let future = [];
+let now = null; // { body, rank, offset }: the text, and the caret's line and place in it
+let typed = 0; // when something was typed, 0 if the last change was another kind
+
+function snapshot() {
+  const body = serializeEditor();
+  const line = document.activeElement === ed ? currentLine() : null;
+  return { body, rank: line ? line.rank : -1, offset: line ? textBeforeCaret(line).length : 0 };
+}
+
+function forget() {
+  past = [];
+  future = [];
+  typed = 0;
+  now = snapshot();
+}
+
+function remember(typing) {
+  const next = snapshot();
+  if (now && next.body !== now.body) {
+    const same = typing && next.rank === now.rank && Date.now() - typed < 1000;
+    if (!same) past.push(now);
+    if (past.length > 200) past.shift();
+    future = [];
+    typed = typing ? Date.now() : 0;
+  }
+  now = next;
+}
+
+function undo(from, to) {
+  if (!from.length) return;
+  closeSlash();
+  to.push(now);
+  now = from.pop();
+  typed = 0;
+  fill(now.body);
+  const line = [...ed.children].find((l) => l.rank === now.rank) || ed.lastElementChild;
+  caretToOffset(line, now.offset);
+  line.scrollIntoView({ block: "nearest" });
+  dirty = true;
+  saveSoon();
+}
+
+ed.addEventListener("beforeinput", (e) => {
+  if (e.inputType !== "historyUndo" && e.inputType !== "historyRedo") return;
+  e.preventDefault();
+  e.inputType === "historyUndo" ? undo(past, future) : undo(future, past);
+});
+
 // ------------------------------------------------------------ caret helpers
 
 function currentLine(node) {
@@ -253,8 +409,9 @@ function atLineStart(line) {
 }
 
 function setKind(line, kind) {
-  line.classList.remove("task", "done", "bul", "h1", "h2", "h3");
+  line.classList.remove("task", "done", "bul", "num", "h1", "h2", "h3");
   if (kind !== "p") line.classList.add(kind);
+  if (kind === "num") setNumber(line);
   normalize();
 }
 
@@ -280,8 +437,10 @@ function newLineAfter(line, kind = "p") {
   return next;
 }
 
-function changed() {
+function changed(typing = false) {
   normalize();
+  renumber();
+  remember(typing);
   dirty = true;
   saveSoon();
 }
@@ -300,7 +459,7 @@ async function load() {
     if (!note.body.trim()) ed.focus();
     return;
   }
-  note = await invoke("get_note", { id });
+  note = await fetchNote();
   if (!note) return win.close();
   base = { body: note.body, color: note.color };
   show(true);
@@ -320,9 +479,8 @@ function show(content) {
   if (content) {
     if (source) src.value = note.body;
     else {
-      ed.innerHTML = toEditor(note.body);
-      normalize();
-      fillPreviews(ed, onPreview);
+      fill(note.body);
+      forget();
     }
   }
 }
@@ -375,7 +533,7 @@ function sameText(a, b) {
 
 /** Shows a version of the note changed elsewhere, unless there is newer typing here (its save merges the two). */
 function adopt(n) {
-  if (dirty || pending || composing || slash) return;
+  if (dirty || pending || composing || slash || drag) return;
   const bodyChanged = !sameText(n.body, base.body);
   note = { ...note, ...n };
   base = { body: n.body, color: n.color };
@@ -402,7 +560,12 @@ function keepCaret(redraw) {
   redraw();
   const same = lines().filter((l) => l.textContent === text);
   const next = same[Math.min(nth, same.length - 1)] || lines()[Math.min(index, lines().length - 1)];
-  const walker = document.createTreeWalker(next, NodeFilter.SHOW_TEXT);
+  caretToOffset(next, offset);
+  ed.scrollTop = top;
+}
+
+function caretToOffset(line, offset) {
+  const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
   let left = offset;
   let t;
   let last = null;
@@ -412,8 +575,7 @@ function keepCaret(redraw) {
     left -= t.nodeValue.length;
   }
   if (last) placeCaret(last, Math.min(left, last.nodeValue.length));
-  else caretToLineStart(next);
-  ed.scrollTop = top;
+  else caretToLineStart(line);
 }
 const saveSoon = debounce(() => dirty && save(false), 600);
 
@@ -576,36 +738,16 @@ src.addEventListener("input", () => {
 
 ed.addEventListener("input", (e) => {
   if (e.inputType === "insertText" && e.data) liveMarkdown(e.data);
-  normalize();
-  dirty = true;
-  saveSoon();
+  changed(true);
   updateSlash();
 });
-
-/** Moves ticked items below the ones still to do, keeping the caret. */
-function sortDone() {
-  const divs = [...ed.children];
-  const order = doneLast(divs.length, (i) => {
-    const k = kindOf(divs[i]);
-    const ind = +divs[i].dataset.ind || 0;
-    if (k === "task") return { ind, done: divs[i].classList.contains("done") };
-    return k === "bul" ? { ind } : null;
-  });
-  if (order.every((x, i) => x === i)) return;
-  const s = getSelection();
-  const r = s.rangeCount && ed.contains(s.anchorNode) ? s.getRangeAt(0).cloneRange() : null;
-  const at = r && [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
-  ed.append(...order.map((i) => divs[i]));
-  if (at) s.setBaseAndExtent(...at);
-}
 
 // Checkboxes toggle on click; link cards open; their × removes them.
 ed.addEventListener("mousedown", (e) => {
   const cb = e.target.closest(".cb");
   if (cb) {
     e.preventDefault();
-    cb.parentElement.classList.toggle("done");
-    sortDone();
+    tick(cb.parentElement);
     changed();
     return;
   }
@@ -653,7 +795,7 @@ ed.addEventListener("keydown", (e) => {
     splitLine();
     return;
   }
-  if (e.key === "Backspace" && line && ["task", "bul", "h1", "h2", "h3"].includes(kindOf(line)) && atLineStart(line)) {
+  if (e.key === "Backspace" && line && ["task", "bul", "num", "h1", "h2", "h3"].includes(kindOf(line)) && atLineStart(line)) {
     e.preventDefault(); // first Backspace drops the checkbox/bullet/heading, like Keep
     setKind(line, "p");
     caretToLineStart(line);
@@ -669,12 +811,30 @@ ed.addEventListener("keydown", (e) => {
       return;
     }
   }
-  if (e.key === "Tab" && line && (kindOf(line) === "task" || kindOf(line) === "bul")) {
+  if (e.key === "Tab" && line && isList(kindOf(line))) {
     e.preventDefault();
-    const ind = Math.max(0, (+line.dataset.ind || 0) + (e.shiftKey ? -2 : 2));
-    line.dataset.ind = ind;
-    line.style.marginLeft = ind * 8 + "px";
+    const divs = [...ed.children];
+    const info = infoOf(divs);
+    const i = divs.indexOf(line);
+    const by = indentTo(divs.length, info, i, e.shiftKey ? -1 : 1) - info(i).ind;
+    if (!by) return;
+    for (let j = i; j < groupEnd(divs.length, info, i); j++) setIndent(divs[j], info(j).ind + by);
+    if (kindOf(line) === "num") setNumber(line);
     changed();
+    return;
+  }
+  if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && line) {
+    e.preventDefault();
+    const divs = [...ed.children];
+    const i = divs.indexOf(line);
+    if (movable(line)) moveRows(i, stepPlace(divs.length, infoOf(divs), i, e.key === "ArrowUp" ? -1 : 1));
+    line.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === "z" || k === "y")) {
+    e.preventDefault();
+    k === "z" && !e.shiftKey ? undo(past, future) : undo(future, past);
   }
 });
 
@@ -691,7 +851,7 @@ function splitLine() {
     changed();
     return;
   }
-  if ((kind === "task" || kind === "bul") && !serInline(line).trim()) {
+  if (isList(kind) && !serInline(line).trim()) {
     setKind(line, "p"); // Enter on an empty item ends the list
     caretToLineStart(line);
     changed();
@@ -702,8 +862,11 @@ function splitLine() {
   tail.setEnd(line, line.childNodes.length);
   const frag = tail.extractContents();
   const next = document.createElement("div");
-  next.className = "ln" + (kind === "task" ? " task" : kind === "bul" ? " bul" : "");
-  if (line.dataset.m) next.dataset.m = line.dataset.m;
+  next.className = "ln" + (isList(kind) ? " " + kind : "");
+  // The rest of a ticked item stays ticked; a new item is still to do.
+  const wasDone = line.classList.contains("done");
+  for (const k of ["m", "n", "d", "s"]) if (line.dataset[k]) next.dataset[k] = line.dataset[k];
+  if (line.rank !== undefined) next.rank = line.rank + 0.5;
   if (line.dataset.ind) {
     next.dataset.ind = line.dataset.ind;
     next.style.marginLeft = line.style.marginLeft;
@@ -716,9 +879,11 @@ function splitLine() {
     line.append(/\s$/.test(line.textContent) ? "" : " ", rem);
     if (!next.textContent.trim()) next.innerHTML = "<br>";
   }
+  if (wasDone && next.textContent.trim()) next.classList.add("done");
   line.after(next);
   normalize();
   caretToLineStart(next);
+  if (wasDone) showInOrder(inFileOrder());
   next.scrollIntoView({ block: "nearest" });
   changed();
 }
@@ -867,6 +1032,124 @@ ed.addEventListener("paste", (e) => {
   changed();
 });
 
+// ------------------------------------------------------------ dragging rows
+
+const grip = $("#grip");
+const dropAt = $("#dropAt");
+let gripLine = null; // the row the grip is beside
+let drag = null; // { from, group, x, y, dx, dy, place, timer }
+
+/** Ticked items stay below the others, so they are not moved by hand; an empty line has nothing to hold. */
+function movable(line) {
+  const kind = kindOf(line);
+  return kind === "p" ? !!line.textContent.trim() : !line.classList.contains("done");
+}
+
+function showGrip(line) {
+  gripLine = line && movable(line) ? line : null;
+  grip.hidden = !gripLine;
+  if (!gripLine) return;
+  const r = line.getBoundingClientRect();
+  grip.style.left = r.left - 17 + "px";
+  grip.style.top = r.top + (kindOf(line) === "hr" ? -5 : kindOf(line) === "link" ? 8 : 0) + "px";
+}
+
+document.addEventListener("mousemove", (e) => {
+  if (drag || e.buttons) return;
+  const box = ed.getBoundingClientRect();
+  const inside = !source && e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY < box.bottom;
+  showGrip(inside && $("#menu").hidden ? lineAt(e.clientY) : null);
+});
+document.documentElement.addEventListener("mouseleave", () => drag || showGrip(null));
+ed.addEventListener("scroll", () => drag || showGrip(null));
+ed.addEventListener("input", () => showGrip(null));
+
+function lineAt(y) {
+  return [...ed.children].find((l) => {
+    const r = l.getBoundingClientRect();
+    return y >= r.top && y < r.bottom;
+  });
+}
+
+grip.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !gripLine) return;
+  e.preventDefault(); // the caret stays where it is
+  grip.setPointerCapture(e.pointerId);
+  const divs = [...ed.children];
+  const from = divs.indexOf(gripLine);
+  if (from < 0) return;
+  const group = divs.slice(from, groupEnd(divs.length, infoOf(divs), from));
+  drag = { from, group, x: e.clientX, y: e.clientY, scroll: ed.scrollTop, dx: 0, dy: 0, place: null };
+  group.forEach((l) => l.classList.add("held"));
+  document.body.classList.add("dragging");
+  // Near the top or bottom edge the note scrolls along.
+  drag.timer = setInterval(() => {
+    const box = ed.getBoundingClientRect();
+    const y = drag.y + drag.dy;
+    const by = y < box.top + 24 ? -8 : y > box.bottom - 24 ? 8 : 0;
+    const was = ed.scrollTop;
+    ed.scrollTop += by;
+    if (ed.scrollTop !== was) dragTo();
+  }, 16);
+});
+
+grip.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  drag.dx = e.clientX - drag.x;
+  drag.dy = e.clientY - drag.y;
+  dragTo();
+});
+
+/** Moves the held rows with the mouse and shows where they would land. */
+function dragTo() {
+  const { from, group, dx, dy } = drag;
+  const box = ed.getBoundingClientRect();
+  const shift = dy + ed.scrollTop - drag.scroll;
+  group.forEach((l) => (l.style.transform = `translate(${dx}px, ${shift}px)`));
+  grip.style.top = drag.y + dy - 11 + "px";
+  const divs = [...ed.children];
+  const info = infoOf(divs);
+  // offsetTop leaves out the transform, so the held rows count where they came from.
+  const y = drag.y + dy - box.top + ed.scrollTop;
+  let slot = divs.findIndex((l) => y < l.offsetTop + l.offsetHeight / 2);
+  if (slot < 0) slot = divs.length;
+  // The empty line kept at the end is not a place to drop below.
+  while (slot > 0 && slot === divs.length && kindOf(divs[slot - 1]) === "p" && !divs[slot - 1].textContent.trim()) slot--;
+  const ind = info(from) ? info(from).ind : 0;
+  drag.place = dropPlace(divs.length, info, from, slot, ind + dx / 8);
+  dropAt.hidden = !drag.place;
+  if (!drag.place) return;
+  const rest = divs.filter((l) => !group.includes(l));
+  const next = rest[drag.place.at];
+  const prev = rest[drag.place.at - 1];
+  const top = next ? next.offsetTop : prev.offsetTop + prev.offsetHeight;
+  const left = box.left + 18 + drag.place.ind * 8;
+  dropAt.style.left = left + "px";
+  dropAt.style.width = Math.max(20, box.right - 14 - left) + "px";
+  dropAt.style.top = Math.min(box.bottom - 2, Math.max(box.top, box.top + top - ed.scrollTop - 1)) + "px";
+}
+
+function endDrag(drop) {
+  if (!drag) return;
+  const { from, group, place, timer } = drag;
+  clearInterval(timer);
+  drag = null;
+  group.forEach((l) => {
+    l.classList.remove("held");
+    l.style.transform = "";
+  });
+  document.body.classList.remove("dragging");
+  dropAt.hidden = true;
+  showGrip(null);
+  if (drop) moveRows(from, place);
+  reload(); // a change made elsewhere meanwhile waited for this
+}
+grip.addEventListener("pointerup", () => endDrag(true));
+grip.addEventListener("pointercancel", () => endDrag(false));
+document.addEventListener("keydown", (e) => {
+  if (drag && e.key === "Escape") endDrag(false);
+});
+
 // ------------------------------------------------------------ live Markdown
 
 const INLINE_RULES = [
@@ -904,6 +1187,13 @@ function liveMarkdown(typed) {
       deleteLeading(line, before.length);
       setKind(line, "bul");
       if (m[1] !== "-") line.dataset.m = m[1];
+      return caretToLineStart(line);
+    }
+    if ((m = before.match(/^(\d{1,9})([.)]) $/))) {
+      deleteLeading(line, before.length);
+      line.dataset.d = m[2];
+      setKind(line, "num");
+      setNumber(line, +m[1]);
       return caretToLineStart(line);
     }
     return;
@@ -949,6 +1239,7 @@ const SLASH_ITEMS = [
   { k: "h2", label: "Heading 2", hint: "##" },
   { k: "h3", label: "Heading 3", hint: "###" },
   { k: "bul", label: "Bulleted list", hint: "-" },
+  { k: "num", label: "Numbered list", hint: "1." },
   { k: "task", label: "Checklist", hint: "[ ]" },
   { k: "hr", label: "Divider", hint: "---" },
   { k: "photo", label: "Image", hint: "From a file" },
@@ -1106,7 +1397,8 @@ function toggleKind(kind) {
   const lines = selectedLines().filter((l) => !isBlock(l));
   if (!lines.length) return;
   const all = lines.every((l) => kindOf(l) === kind);
-  lines.forEach((l) => setKind(l, all ? "p" : kind));
+  // From the bottom up, so that numbers can follow the list below.
+  lines.reverse().forEach((l) => setKind(l, all ? "p" : kind));
   changed();
 }
 
@@ -1122,9 +1414,8 @@ function toggleSource(force) {
   } else {
     const body = src.value.replace(/\s+$/, "");
     source = false;
-    ed.innerHTML = toEditor(body);
-    normalize();
-    fillPreviews(ed, onPreview);
+    fill(body);
+    remember();
     src.hidden = true;
     ed.hidden = false;
     ed.focus();
@@ -1332,19 +1623,22 @@ document.addEventListener("keydown", (e) => {
 
 // ------------------------------------------------------------ outside changes
 
+/** Reads the note, also when it was renamed or moved since. */
+async function fetchNote() {
+  const n = await invoke("get_note", { id });
+  if (n) return n;
+  const nid = await invoke("my_note");
+  if (!nid || nid === id) return n;
+  id = nid;
+  return invoke("get_note", { id });
+}
+
 const reload = debounce(async () => {
   if (!id || dirty) return;
   await saving;
   const before = saves;
   if (journal) return reloadDay(before);
-  let n = await invoke("get_note", { id });
-  if (!n) {
-    const nid = await invoke("my_note"); // renamed?
-    if (nid && nid !== id) {
-      id = nid;
-      n = await invoke("get_note", { id });
-    }
-  }
+  const n = await fetchNote();
   if (dirty || saves !== before) return; // edited meanwhile: the save merges
   if (!n) return document.activeElement === ed || document.activeElement === src ? undefined : win.close();
   adopt(n);
