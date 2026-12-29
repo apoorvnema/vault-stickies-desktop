@@ -33,6 +33,7 @@ function editInline(s) {
     .replace(/~~([^~]+?)~~/g, "<s>$1</s>")
     .replace(/==([^=]+?)==/g, "<mark>$1</mark>")
     .replace(/(^|[^*\w/])\*([^*\s](?:[^*]*?[^*\s])?)\*(?![*\w])/g, "$1<i>$2</i>")
+    .replace(/!\[\[([^\]|]+)[^\]]*\]\]/g, (m, a) => keep(m, "🖼 " + a))
     .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, (m, _a, b) => keep(m, b))
     .replace(/\[\[([^\]]+)\]\]/g, (m, a) => keep(m, a))
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2">$1</a>')
@@ -48,6 +49,10 @@ function lineHTML(cls, ind, inner, marker, attrs = "") {
 
 function linkLineHTML(raw, url, title) {
   return `<div class="ln link" contenteditable="false" data-raw="${esc(raw)}">${linkCardHTML(url, title)}<button class="lx" title="Remove link">${ICON.x}</button></div>`;
+}
+
+function imageLineHTML(raw) {
+  return `<div class="ln img" contenteditable="false" data-raw="${esc(raw)}">${imageHTML(imageOnly(raw))}<button class="lx" title="Remove image">${ICON.x}</button></div>`;
 }
 
 function hrLineHTML(raw) {
@@ -72,6 +77,7 @@ function toEditor(lines, order) {
       let m;
       const link = linkOnly(ln);
       if (link) return linkLineHTML(ln, link.url, link.title);
+      if (imageOnly(ln)) return imageLineHTML(ln);
       if (HR_LINE.test(ln)) return hrLineHTML(ln);
       if ((m = ln.match(/^(\s*)([-*+]) \[( |x|X)\] ?(.*)$/)))
         return lineHTML(m[3] === " " ? "task" : "task done", m[1].length, withChip(m[4], editInline), m[2]);
@@ -121,8 +127,13 @@ function serInline(node) {
 }
 
 function kindOf(div) {
-  for (const k of ["link", "hr", "task", "bul", "num", "h1", "h2", "h3"]) if (div.classList.contains(k)) return k;
+  for (const k of ["link", "hr", "img", "task", "bul", "num", "h1", "h2", "h3"]) if (div.classList.contains(k)) return k;
   return "p";
+}
+
+/** Lines that are one piece: link cards, dividers and images. */
+function isBlock(div) {
+  return ["link", "hr", "img"].includes(kindOf(div));
 }
 
 function serializeEditor() {
@@ -132,7 +143,8 @@ function serializeEditor() {
       const ind = " ".repeat(+div.dataset.ind || 0);
       const mk = div.dataset.m || "-";
       switch (kindOf(div)) {
-        case "link": return div.dataset.raw;
+        case "link":
+        case "img": return div.dataset.raw;
         case "hr": return div.dataset.raw || "---";
       }
       const t = serInline(div);
@@ -176,7 +188,7 @@ function normalize() {
   }
   for (const div of ed.children) {
     const kind = kindOf(div);
-    if (kind === "link" || kind === "hr") continue;
+    if (isBlock(div)) continue;
     const isTask = kind === "task";
     div.querySelectorAll(".cb").forEach((c) => {
       if (!isTask || c !== div.firstChild) c.remove();
@@ -191,7 +203,7 @@ function normalize() {
   }
   // Always leave a text line at the end so you can type after a card or divider.
   const last = ed.lastElementChild;
-  if (!last || kindOf(last) === "link" || kindOf(last) === "hr") {
+  if (!last || isBlock(last)) {
     ed.insertAdjacentHTML("beforeend", '<div class="ln"><br></div>');
   }
   ed.classList.toggle(
@@ -600,6 +612,12 @@ ed.addEventListener("mousedown", (e) => {
     askReminder(currentLine(rem));
     return;
   }
+  const pic = e.target.closest(".ln.img .pic");
+  if (pic) {
+    e.preventDefault();
+    if (e.button === 0 && !pic.classList.contains("missing")) openPic(pic);
+    return;
+  }
   const card = e.target.closest(".lcard");
   if (card) {
     e.preventDefault();
@@ -633,7 +651,7 @@ ed.addEventListener("keydown", (e) => {
   }
   if (e.key === "Backspace" && line && atLineStart(line)) {
     const prev = line.previousElementSibling;
-    if (prev && (kindOf(prev) === "link" || kindOf(prev) === "hr")) {
+    if (prev && (isBlock(prev))) {
       e.preventDefault(); // remove the card/divider above in one go
       prev.remove();
       changed();
@@ -675,7 +693,7 @@ function splitLine() {
   const line = currentLine(r.startContainer);
   if (!line) return;
   const kind = kindOf(line);
-  if (kind === "link" || kind === "hr") {
+  if (isBlock(line)) {
     newLineAfter(line);
     changed();
     return;
@@ -717,6 +735,108 @@ function splitLine() {
   changed();
 }
 
+// ------------------------------------------------------------ photos and drawings
+
+/** Puts image lines after the line `at`, taking its place when it is empty. */
+function insertImages(lines, at) {
+  if (!lines.length) return;
+  if (source) {
+    src.setRangeText(lines.join("\n") + "\n", src.selectionStart, src.selectionEnd, "end");
+    dirty = true;
+    return saveSoon();
+  }
+  let line = at && at.parentNode === ed ? at : ed.lastElementChild;
+  const empty = kindOf(line) === "p" && !serInline(line).trim() ? line : null;
+  for (const raw of lines) {
+    line.insertAdjacentHTML("afterend", imageLineHTML(raw));
+    line = line.nextElementSibling;
+  }
+  if (empty) empty.remove();
+  const next = line.nextElementSibling;
+  caretToLineStart(next && kindOf(next) === "p" ? next : newLineAfter(line));
+  changed();
+}
+
+function say(e) {
+  console.error(e);
+  alert(e.message || String(e));
+}
+
+async function insertPhotos(files) {
+  const at = source ? null : currentLine();
+  try {
+    insertImages(await addPhotos(files), at);
+  } catch (e) {
+    say(e);
+  }
+}
+
+/** Opens the drawing board, in a window large enough to draw in. */
+async function draw(oldFile) {
+  const small = innerWidth < 560 || innerHeight < 520;
+  const was = [innerWidth, innerHeight];
+  const size = (w, h) => win.setSize(new T.window.LogicalSize(w, h)).catch(() => {});
+  if (small) await size(Math.max(was[0], 560), Math.max(was[1], 520));
+  try {
+    return await drawLine(oldFile);
+  } finally {
+    if (small) await size(...was);
+  }
+}
+
+async function insertDrawing() {
+  const at = source ? null : currentLine();
+  try {
+    const raw = await draw();
+    if (raw) insertImages([raw], at);
+  } catch (e) {
+    say(e);
+  }
+}
+
+/** A click on an image: a drawing opens to be edited, a photo in the system's viewer. */
+async function openPic(pic) {
+  const line = pic.closest(".ln");
+  const file = pic.dataset.file;
+  if (!file) return;
+  try {
+    if (!/\.svg$/i.test(file) || !(await invoke("read_drawing", { name: file }))) {
+      return await invoke("open_image", { name: file });
+    }
+    const was = line.dataset.raw;
+    const raw = await draw(file);
+    if (raw === null) return;
+    // The editor may have been redrawn meanwhile, by a change made elsewhere.
+    const now = [...ed.children].find((l) => l === line) || [...ed.children].find((l) => l.dataset.raw === was);
+    if (raw && now) now.outerHTML = imageLineHTML(raw);
+    else if (raw) return insertImages([raw]);
+    else if (now) now.remove();
+    changed();
+  } catch (e) {
+    say(e);
+  }
+}
+$("#photoBtn").addEventListener("click", () => choosePhotos(insertPhotos));
+$("#drawBtn").addEventListener("click", insertDrawing);
+
+document.addEventListener("dragover", (e) => {
+  if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  if (!e.dataTransfer.files.length) return; // text, moved within the editor
+  e.preventDefault(); // or the sticky would show the file instead of the note
+  const files = imageFiles(e.dataTransfer);
+  const line = e.target.closest && e.target.closest(".ln");
+  if (line && !source) caretToLineStart(line);
+  if (files.length) insertPhotos(files);
+});
+src.addEventListener("paste", (e) => {
+  const files = imageFiles(e.clipboardData);
+  if (!files.length) return pastedPicture(e.clipboardData, insertPhotos);
+  e.preventDefault();
+  insertPhotos(files);
+});
+
 function insertLinkCard(url) {
   const line = currentLine() || ed.lastElementChild;
   const html = linkLineHTML(url, url, "");
@@ -742,6 +862,10 @@ function insertLinkCard(url) {
 
 ed.addEventListener("paste", (e) => {
   e.preventDefault();
+  // Text copied from a web page or document can come with a picture of itself.
+  const files = imageFiles(e.clipboardData);
+  if (files.length && !e.clipboardData.getData("text/plain").trim()) return insertPhotos(files);
+  pastedPicture(e.clipboardData, insertPhotos);
   const text = (e.clipboardData.getData("text/plain") || "").replace(/\r\n/g, "\n");
   const single = text.trim();
   if (/^https?:\/\/\S+$/.test(single)) {
@@ -965,6 +1089,8 @@ const SLASH_ITEMS = [
   { k: "num", label: "Numbered list", hint: "1." },
   { k: "task", label: "Checklist", hint: "[ ]" },
   { k: "hr", label: "Divider", hint: "---" },
+  { k: "photo", label: "Image", hint: "From a file" },
+  { k: "draw", label: "Drawing", hint: "Pen" },
   { k: "source", label: "Markdown source", hint: "Edit raw Markdown" },
 ];
 let slash = null; // { line, items, index }
@@ -1041,6 +1167,12 @@ function applySlash(item) {
     const hr = line.nextElementSibling;
     line.remove();
     newLineAfter(hr);
+  } else if (item.k === "photo" || item.k === "draw") {
+    normalize();
+    caretToLineStart(line);
+    if (item.k === "photo") choosePhotos(insertPhotos);
+    else insertDrawing();
+    return;
   } else if (item.k === "source") {
     normalize();
     toggleSource(true);
@@ -1109,7 +1241,7 @@ function toggleMark() {
 
 function toggleKind(kind) {
   if (source) return;
-  const lines = selectedLines().filter((l) => !["link", "hr"].includes(kindOf(l)));
+  const lines = selectedLines().filter((l) => !isBlock(l));
   if (!lines.length) return;
   const all = lines.every((l) => kindOf(l) === kind);
   // From the bottom up, so that numbers can follow the list below.
@@ -1144,6 +1276,7 @@ $("#fmt").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   if (b.id === "srcBtn") return toggleSource();
+  if (b.id === "photoBtn" || b.id === "drawBtn") return;
   if (source) return;
   if ("remind" in b.dataset) askReminder(currentLine());
   else if (b.dataset.cmd === "mark") toggleMark();

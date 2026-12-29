@@ -86,13 +86,13 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu, body.collapse
 }
 
 /* Link card and divider lines */
-#editor .ln.link { position: relative; margin: 4px 0; user-select: none; }
-#editor .ln.link .lx {
+#editor .ln.link, #editor .ln.img { position: relative; margin: 4px 0; user-select: none; }
+#editor .ln .lx {
   position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%;
   display: none; place-items: center; background: rgba(0,0,0,.55); color: #fff;
 }
-#editor .ln.link:hover .lx { display: grid; }
-#editor .ln.link .lx svg { width: 12px; height: 12px; }
+#editor .ln:hover .lx { display: grid; }
+#editor .ln .lx svg { width: 12px; height: 12px; }
 #editor .ln.hr { padding: 6px 0; user-select: none; }
 #editor .ln.hr hr { border: 0; border-top: 1px solid currentColor; opacity: .25; margin: 0; }
 
@@ -106,7 +106,9 @@ body.collapsed #editor, body.collapsed .fmt, body.collapsed .menu, body.collapse
   flex: 1; min-height: 0; width: 100%; border: 0; outline: 0; resize: none; background: transparent;
   color: inherit; font: 13.5px/1.55 "Cascadia Code", Consolas, monospace; user-select: text;
 }
-body.source .fmt button:not(#srcBtn) { opacity: .25; pointer-events: none; }
+#editor .ln.img .pic { cursor: pointer; margin: 0; }
+#editor .ln.img img { max-height: 420px; }
+body.source .fmt button:not(#srcBtn):not(#photoBtn):not(#drawBtn) { opacity: .25; pointer-events: none; }
 .fmt .fsp { flex: 1; }
 .fmt button.on { background: rgba(0,0,0,.12); opacity: 1; }
 [data-c="charcoal"] .fmt button.on { background: rgba(255,255,255,.16); }
@@ -136,7 +138,7 @@ body.source .fmt button:not(#srcBtn) { opacity: .25; pointer-events: none; }
 }
 body.editing .fmt { display: flex; }
 [data-c="charcoal"] .fmt { border-top-color: rgba(255,255,255,.1); }
-.fmt button { min-width: 30px; height: 28px; border-radius: 4px; display: grid; place-items: center; font-size: 14px; opacity: .75; }
+.fmt button { flex: 0 1 32px; min-width: 0; height: 28px; border-radius: 4px; display: grid; place-items: center; font-size: 14px; opacity: .75; }
 .fmt button:hover { background: rgba(0,0,0,.08); opacity: 1; }
 [data-c="charcoal"] .fmt button:hover { background: rgba(255,255,255,.1); }
 .fmt mark { background: rgba(255,214,0,.6); color: inherit; padding: 0 3px; border-radius: 2px; }

@@ -31,6 +31,8 @@ const ICON = {
   list: '<svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>',
   numbers: '<svg viewBox="0 0 24 24"><path d="M10 6h11M10 12h11M10 18h11M4 4h1.5v5M4 9h3M4 14.5c.3-1.6 3-1.4 3 .2 0 1.3-3 2.3-3 4.3h3"/></svg>',
   check: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>',
+  image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.2"/><path d="m4 18 5-5 3 3 4-4 4 4"/></svg>',
+  draw: '<svg viewBox="0 0 24 24"><path d="m4 20 1-4L16 5l3 3L8 19l-4 1zM14 7l3 3"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
   restore: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></svg>',
@@ -47,7 +49,7 @@ function esc(s) {
 }
 
 function inline(s) {
-  return esc(s)
+  return inlineImages(esc(s))
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+?)\*\*/g, "<b>$1</b>")
     .replace(/__([^_]+?)__/g, "<b>$1</b>")
@@ -153,7 +155,10 @@ function render(body) {
     }
     closeList();
     const link = linkOnly(ln);
-    if (link) {
+    const image = imageOnly(ln);
+    if (image) {
+      html += imageHTML(image);
+    } else if (link) {
       html += `<div class="lwrap">${linkCardHTML(link.url, link.title)}</div>`;
     } else if ((m = ln.match(/^(#{1,6}) (.*)$/))) {
       const l = Math.min(m[1].length, 3);

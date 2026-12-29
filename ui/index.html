@@ -4,8 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Vault Stickies</title>
-  <link rel="stylesheet" href="common.css?v=20261229140000" />
-  <link rel="stylesheet" href="main.css?v=20261229140000" />
+  <link rel="stylesheet" href="common.css?v=20261229150000" />
+  <link rel="stylesheet" href="images.css?v=20261229150000" />
+  <link rel="stylesheet" href="main.css?v=20261229150000" />
 </head>
 <body class="board">
   <header class="top">
@@ -23,11 +24,17 @@
   </header>
 
   <section class="composer" id="composer">
-    <div id="cCollapsed" class="c-collapsed">Take a note…</div>
+    <div id="cCollapsed" class="c-collapsed"><span>Take a note…</span>
+      <button id="cDraw0" title="New note with drawing"></button>
+      <button id="cPhoto0" title="New note with image"></button>
+    </div>
     <div id="cExpanded" class="c-expanded" hidden>
+      <div id="cPics" class="c-pics"></div>
       <textarea id="cText" rows="3" placeholder="Take a note…"></textarea>
       <div class="c-row">
         <div id="cSw"></div>
+        <button id="cDraw" class="c-ic" title="Add drawing"></button>
+        <button id="cPhoto" class="c-ic" title="Add image"></button>
         <button id="cSticky" class="text-btn" title="Create and put it on the desktop">Add as sticky</button>
         <button id="cDone" class="text-btn">Close</button>
       </div>
@@ -149,9 +156,11 @@
     </form>
   </dialog>
 
-  <script src="lists.js?v=20261229140000"></script>
-  <script src="common.js?v=20261229140000"></script>
-  <script src="remind.js?v=20261229140000"></script>
-  <script src="main.js?v=20261229140000"></script>
+  <script src="lists.js?v=20261229150000"></script>
+  <script src="common.js?v=20261229150000"></script>
+  <script src="images.js?v=20261229150000"></script>
+  <script src="remind.js?v=20261229150000"></script>
+  <script src="draw.js?v=20261229150000"></script>
+  <script src="main.js?v=20261229150000"></script>
 </body>
 </html>
