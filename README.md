@@ -118,7 +118,7 @@ Each note is `<title>.md` with frontmatter:
 color: yellow        # yellow, green, pink, purple, blue, gray, charcoal
 cssclasses: [sticky, sticky-yellow]
 created: 2026-12-17 18:02
-updated: 2026-12-17 18:05
+updated: 2026-12-17 18:05:30
 pinned: true         # only when pinned
 order: 1797516300000 # only when its card was moved by hand
 reminder: 2026-12-30 18:00   # only with a reminder

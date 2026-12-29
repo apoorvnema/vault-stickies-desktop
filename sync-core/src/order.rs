@@ -16,8 +16,9 @@ const STEP: i64 = 1000;
 /// else when the file changed, in milliseconds.
 pub fn board_key(order: Option<&str>, updated: Option<&str>, modified: i64) -> i64 {
     let time = |s: &str| {
-        let s: String = s.trim().trim_matches(['"', '\'']).replacen('T', " ", 1).chars().take(16).collect();
-        let t = NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M").ok()?;
+        let s = s.trim().trim_matches(['"', '\'']).replacen('T', " ", 1);
+        let part = |n: usize, format| NaiveDateTime::parse_from_str(s.get(..n)?, format).ok();
+        let t = part(19, "%Y-%m-%d %H:%M:%S").or_else(|| part(16, "%Y-%m-%d %H:%M"))?;
         Local.from_local_datetime(&t).earliest().map(|t| t.timestamp_millis())
     };
     order.and_then(|o| o.trim().parse().ok()).or_else(|| updated.and_then(time)).unwrap_or(modified)
@@ -151,7 +152,8 @@ mod tests {
     fn keys() {
         assert_eq!(board_key(Some("123"), Some("2026-12-29 10:00"), 5), 123);
         let t = Local.with_ymd_and_hms(2026, 12, 29, 10, 0, 0).unwrap().timestamp_millis();
-        for s in ["2026-12-29 10:00", "2026-12-29T10:00:30", "\"2026-12-29 10:00\""] {
+        assert_eq!(board_key(None, Some("2026-12-29T10:00:30"), 5), t + 30_000);
+        for s in ["2026-12-29 10:00", "2026-12-29 10:00:00",  "\"2026-12-29 10:00\""] {
             assert_eq!(board_key(None, Some(s), 5), t);
         }
         assert_eq!(board_key(Some(""), Some("yesterday"), 5), 5);

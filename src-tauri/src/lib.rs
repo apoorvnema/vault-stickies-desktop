@@ -356,7 +356,7 @@ fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
         key: order::board_key(fm_get(&p.fm, "order").as_deref(), fm_get(&p.fm, "updated").as_deref(), modified as i64),
         reminder: fm_get(&p.fm, vault_stickies_sync::remind::KEY).filter(|r| !r.is_empty()),
         title: title_of(&p.body, id),
-        updated: fm_get(&p.fm, "updated").unwrap_or_default(),
+        updated: fm_get(&p.fm, "updated").unwrap_or_default().chars().take(16).collect(), // to the minute
         body: p.body,
         color,
         modified,
@@ -364,9 +364,13 @@ fn read_note(dir: &PathBuf, id: &str, open: &[String]) -> Option<Note> {
     })
 }
 
-fn now() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+/// For `created:` and `updated:`. The latter has seconds, to keep the board's
+/// order right for notes edited within a minute.
+fn now(format: &str) -> String {
+    chrono::Local::now().format(format).to_string()
 }
+const MINUTE: &str = "%Y-%m-%d %H:%M";
+const SECOND: &str = "%Y-%m-%d %H:%M:%S";
 
 fn safe_name(s: &str) -> String {
     let n: String = s
@@ -397,13 +401,12 @@ fn new_note_file(dir: &PathBuf, color: &str, body: &str) -> Result<String, Strin
     };
     let id = unique_name(dir, &base);
     let c = if valid_color(color) { color } else { "yellow" };
-    let ts = now();
     let p = Parsed {
         fm: vec![
             format!("color: {c}"),
             format!("cssclasses: [sticky, sticky-{c}]"),
-            format!("created: {ts}"),
-            format!("updated: {ts}"),
+            format!("created: {}", now(MINUTE)),
+            format!("updated: {}", now(SECOND)),
             "tags: [sticky]".into(),
         ],
         body: body.to_string(),
@@ -879,13 +882,12 @@ fn write_note(dir: &PathBuf, id: &str, body: &str, color: Option<&str>, base: Op
     // A color this editor didn't touch stays as it is in the file.
     let color = color.filter(|c| valid_color(c)).filter(|c| !(exists && base.is_some_and(|b| b.color == *c)));
     let c = color.map(String::from).or(disk_color).unwrap_or_else(|| "yellow".into());
-    let ts = now();
     fm_set(&mut p.fm, "color", &c);
     fm_set(&mut p.fm, "cssclasses", &format!("[sticky, sticky-{c}]"));
     if fm_get(&p.fm, "created").is_none() {
-        fm_set(&mut p.fm, "created", &ts);
+        fm_set(&mut p.fm, "created", &now(MINUTE));
     }
-    fm_set(&mut p.fm, "updated", &ts);
+    fm_set(&mut p.fm, "updated", &now(SECOND));
     if fm_get(&p.fm, "tags").is_none() {
         fm_set(&mut p.fm, "tags", "[sticky]");
     }
