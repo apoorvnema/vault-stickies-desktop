@@ -32,6 +32,7 @@ pub mod merge;
 pub mod meta;
 pub mod peer;
 pub mod rclone;
+pub mod remind;
 pub mod remote;
 pub mod setup;
 pub mod state;

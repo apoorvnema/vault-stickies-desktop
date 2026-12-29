@@ -9,27 +9,30 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::remind::{self, NaiveDateTime};
+
 /// Longer notes go to the line merge.
 const MAX_LINES: usize = 5000;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Task {
+pub(crate) struct Task {
     indent: String,
     marker: char,
-    checked: bool,
+    pub(crate) checked: bool,
+    remind: Option<NaiveDateTime>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Line {
-    /// What the line is known by: an item's text, or for any other line the
-    /// whole line and how many times it occurred before.
+    /// What the line is known by: an item's text without its reminder, or for
+    /// any other line the whole line and how many times it occurred before.
     key: String,
     /// The line as written (for items, the text after the box).
     text: String,
     task: Option<Task>,
 }
 
-fn parse_task(line: &str) -> Option<(Task, &str)> {
+pub(crate) fn parse_task(line: &str) -> Option<(Task, &str)> {
     let rest = line.trim_start_matches([' ', '\t']);
     let indent = &line[..line.len() - rest.len()];
     let marker = rest.chars().next().filter(|c| "-*+".contains(*c))?;
@@ -40,10 +43,18 @@ fn parse_task(line: &str) -> Option<(Task, &str)> {
         _ => return None,
     };
     let text = rest[1..].strip_prefix("] ")?;
-    Some((Task { indent: indent.to_string(), marker, checked }, text))
+    Some((Task { indent: indent.to_string(), marker, checked, remind: remind::of_item(text) }, text))
 }
 
 impl Line {
+    /// Whether `other` is this item with its reminder only stopped or snoozed.
+    fn same_but_reminder(&self, other: &Line) -> bool {
+        match (&self.task, &other.task) {
+            (Some(a), Some(b)) if a.remind.is_some() => Task { remind: b.remind, ..a.clone() } == *b && self.key == other.key,
+            _ => false,
+        }
+    }
+
     /// Nesting depth: headings are above everything, blank lines have none.
     fn depth(&self) -> Option<i64> {
         match &self.task {
@@ -75,7 +86,7 @@ impl Version {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for l in body.lines() {
             let line = match parse_task(l) {
-                Some((task, text)) => Line { key: format!("item {text}"), text: text.to_string(), task: Some(task) },
+                Some((task, text)) => Line { key: format!("item {}", remind::strip(text)), text: text.to_string(), task: Some(task) },
                 None => {
                     let n = seen.entry(l).or_default();
                     *n += 1;
@@ -154,6 +165,7 @@ fn merge_task(base: Option<&Task>, ours: &Task, theirs: &Task) -> Option<Task> {
         indent: pick(base.map(|t| &t.indent), &ours.indent, &theirs.indent)?,
         marker: pick(base.map(|t| &t.marker), &ours.marker, &theirs.marker)?,
         checked: pick(base.map(|t| &t.checked), &ours.checked, &theirs.checked)?,
+        remind: remind::merge(base.and_then(|t| t.remind), ours.remind, theirs.remind),
     })
 }
 
@@ -195,7 +207,7 @@ pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     for l in &o.lines {
         let (in_b, in_t) = (b.get(&l.key), t.get(&l.key));
         match (in_b, in_t) {
-            (Some(was), None) if was == l => {}
+            (Some(was), None) if was == l || was.same_but_reminder(l) => {}
             (Some(_), None) => return None, // deleted there, changed here
             _ if moved_t.contains(l.key.as_str()) && !moved_o.contains(l.key.as_str()) => {}
             _ => out.push(l.clone()),
@@ -205,7 +217,7 @@ pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     let parents_t = t.parents();
     for (i, l) in t.lines.iter().enumerate() {
         match (b.get(&l.key), o.get(&l.key)) {
-            (Some(was), None) if was == l => continue,
+            (Some(was), None) if was == l || was.same_but_reminder(l) => continue,
             (Some(_), None) => return None, // deleted here, changed there
             _ => {}
         }
@@ -235,7 +247,11 @@ pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     for l in &mut out {
         if let (Some(x), Some(y)) = (o.get(&l.key), t.get(&l.key)) {
             if let (Some(ours), Some(theirs)) = (&x.task, &y.task) {
-                l.task = Some(merge_task(b.get(&l.key).and_then(|z| z.task.as_ref()), ours, theirs)?);
+                let task = merge_task(b.get(&l.key).and_then(|z| z.task.as_ref()), ours, theirs)?;
+                if remind::of_item(&l.text) != task.remind {
+                    l.text = remind::with(&l.text, task.remind);
+                }
+                l.task = Some(task);
             }
         }
     }
